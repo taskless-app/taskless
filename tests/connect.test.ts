@@ -329,9 +329,9 @@ function run(
       env,
       stdio: ["ignore", "pipe", "pipe"],
       // На загруженном self-hosted (turbo гоняет пакеты параллельно) один
-      // запуск с python3 не укладывается в 20 с. spawn шлёт SIGTERM, ловушка
-      // в connect.sh выходит 143. Так упал симлинк-тест на прогоне 42745947111.
-      timeout: 60_000,
+      // запуск с python3 не укладывается даже в 60 с. spawn шлёт SIGTERM,
+      // ловушка в connect.sh выходит 143 (прогон 44863065790).
+      timeout: 180_000,
     });
     let stdout = "";
     let stderr = "";
@@ -671,7 +671,8 @@ describe("connect.sh: настоящие адаптеры Claude Code и Codex",
       expect(readFileSync(setup.claudeJson, "utf8")).toBe(CLAUDE_FOREIGN);
       expect(existsSync(path.join(setup.home, ".config", "taskless", "mcp-headers"))).toBe(false);
       removeRealHome(setup);
-    }, 90_000);
+      // Три запуска на нагруженном runner не помещаются в 90 с.
+    }, 300_000);
   }
 
   for (const runtime of ["node", "python3"]) {
@@ -768,10 +769,10 @@ esac
       // tests-packages (прогон 43953284363): python3 семи вариантов не
       // уложился в 180 с; node того же теста — 23 с. Локально python3
       // занял 158 с, а соседний цикл на раннере был вдвое медленнее.
-      // 7 вариантов × 4 запуска. spawn даёт python3 до 60 с (выше: на
-      // загруженном self-hosted один запуск бывает дольше 20 с). 180 с на
-      // весь тест обрывает его без ассерта: прогон 43916011865, стек на it.
-    }, 600_000);
+      // 7 вариантов × 4 запуска. spawn даёт python3 до 180 с (выше: на
+      // загруженном self-hosted один запуск бывает дольше 60 с). После снятия
+      // лимита 60 с полный цикл локально перестал помещаться в прежние 600 с.
+    }, 1_800_000);
   }
 
   for (const runtime of ["node", "python3"]) {
@@ -807,8 +808,9 @@ esac
         expect(readFileSync(setup.codexToml, "utf8"), variant.name).toBe(variant.text);
         removeRealHome(setup);
       }
-      // Тот же прогон: python3 этого цикла взял 164 с из 180.
-    }, 360_000);
+      // 17 запусков на том же нагруженном runner: общий лимит запасом выше
+      // прежних 360 с, пока каждый запуск имеет право занять больше 60 с.
+    }, 1_200_000);
   }
 
   for (const runtime of ["node", "python3"]) {
@@ -900,7 +902,8 @@ url = "https://old.example/mcp"
         expect(parsed.status, parsed.stderr).toBe(0);
         removeRealHome(setup);
       }
-    }, 90_000);
+      // Два варианта EOL × два запуска на нагруженном runner.
+    }, 300_000);
   }
 
   for (const runtime of ["node", "python3"]) {

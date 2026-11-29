@@ -600,3 +600,23 @@ describe("swarm-watch.sh (Stop-хук надзора роя)", () => {
     expect(r.stdout).toBe("");
   });
 });
+
+// TAS-1117: TASKLESS_PLUGIN_HOOKS=off гасит все хуки плагина — для тех, кому нужны
+// только скиллы и MCP. Каждый хук молча выходит с 0 и пустым stdout, ещё до работы.
+describe("TASKLESS_PLUGIN_HOOKS=off", () => {
+  const cases: Array<[string, string]> = [
+    ["commit-slug.sh", 'git commit -m "поправил опечатку"'],
+    ["merge-gate.sh", "gh pr merge 12 --squash"],
+    ["session-start.sh", ""],
+    ["swarm-watch.sh", ""],
+  ];
+  for (const [script, command] of cases) {
+    it(`${script} молчит`, () => {
+      expect(run(script, command, { TASKLESS_PLUGIN_HOOKS: "off" })).toBe("");
+    });
+  }
+
+  it("без переменной хук работает как раньше", () => {
+    expect(run("commit-slug.sh", 'git commit -m "поправил опечатку"', { TASKLESS_PLUGIN_HOOKS: "" })).toContain('"additionalContext"');
+  });
+});

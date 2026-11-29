@@ -8,6 +8,9 @@
 # Выход: строгий JSON (ZCode сырой stdout молча выбрасывает — см. session-start.sh).
 # Fail-open: нет jq/файла/связи с роем — молчим, работа агента важнее напоминания.
 
+# TAS-1117: TASKLESS_PLUGIN_HOOKS=off — все хуки плагина молчат, скиллы и MCP остаются.
+[ "${TASKLESS_PLUGIN_HOOKS:-}" = "off" ] && exit 0
+
 input=$(cat)
 
 # Повторный вызов после нашего же block — не зацикливаемся.

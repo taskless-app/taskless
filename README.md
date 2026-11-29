@@ -67,6 +67,19 @@ claude --plugin-dir .
 `.claude-plugin/plugin.json`. Файла `hooks/hooks.json` в наборе нет намеренно: по
 этому пути хуки ищут и Cursor, и Codex, и Gemini CLI, а формат у каждого свой.
 
+Хуки не нужны — выключите их, скиллы и MCP останутся. В `~/.claude/settings.json`:
+
+```json
+{ "env": { "TASKLESS_PLUGIN_HOOKS": "off" } }
+```
+
+Переменная действует и в Codex, и в ZCode: её проверяет каждый скрипт в `hooks/`.
+
+Обновления. У сторонних маркетплейсов автообновление в Claude Code по умолчанию
+выключено, включите его: `/plugin` → Marketplaces → taskless-app. Вручную —
+`claude plugin update taskless@taskless-app` и `/reload-plugins`. Если плагин старее
+рекомендуемой версии, сервер Taskless попросит агента предложить обновление.
+
 ### Cursor
 
 Customize → From GitHub Repository → `taskless-app/taskless`. Cursor берёт плагин
@@ -155,6 +168,13 @@ Plugin Marketplace → Add → Add Plugin Marketplace → `https://github.com/ta
 - хуки — на стабах `gh` и `git`.
 
 Меняешь версию — меняй её во всех манифестах и заголовках разом, тест это сверяет.
+
+Подняли версию ради того, что людям стоит получить (новый выключатель, исправление,
+которое бьёт по всем), — подними и `KIT_MIN_RECOMMENDED` в
+`packages/api/src/mcp/swarmInstructions.ts`: агенты со старым плагином попросят
+человека обновиться. Мелкие правки константу не трогают, иначе просьба будет висеть
+у всех после каждой версии. Выше версии плагина её не поднять — тест в
+`packages/api/tests/mcp/instructionsBudget.test.ts` упадёт.
 
 ## Лицензия
 

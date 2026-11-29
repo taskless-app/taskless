@@ -22,6 +22,9 @@
 # ревью у ветки нет. Снять гейт может только человек (см. ESCAPE). В сеть ходит только
 # через gh, в файлы не пишет.
 
+# TAS-1117: TASKLESS_PLUGIN_HOOKS=off — все хуки плагина молчат, скиллы и MCP остаются.
+[ "${TASKLESS_PLUGIN_HOOKS:-}" = "off" ] && exit 0
+
 input="$(cat)"
 
 json_str() {

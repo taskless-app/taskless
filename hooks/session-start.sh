@@ -4,6 +4,9 @@
 # строгий JSON additionalContext: ZCode сырой stdout молча выбрасывает. Без device
 # key, curl или ответа облака за 2 секунды — тихо отдаём прежний свод.
 
+# TAS-1117: TASKLESS_PLUGIN_HOOKS=off — все хуки плагина молчат, скиллы и MCP остаются.
+[ "${TASKLESS_PLUGIN_HOOKS:-}" = "off" ] && exit 0
+
 # JSON-строка из текста: переводы строк и табы в пробелы, кавычки и слэши вычищены —
 # так результат валиден на любом sed (тот же приём, что в commit-slug.sh и merge-gate.sh).
 json_str() {

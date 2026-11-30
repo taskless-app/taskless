@@ -328,10 +328,10 @@ function run(
     const child = spawn("sh", [script, ...args], {
       env,
       stdio: ["ignore", "pipe", "pipe"],
-      // На загруженном self-hosted (turbo гоняет пакеты параллельно) один
-      // запуск с python3 не укладывается даже в 60 с. spawn шлёт SIGTERM,
-      // ловушка в connect.sh выходит 143 (прогон 44863065790).
-      timeout: 180_000,
+      // Один запуск — секунды. 180 с тут стояло, пока python3 перечитывал
+      // раздутый /tmp раннера на каждый импорт (CI-173, помощник теперь
+      // идёт с -I). spawn шлёт SIGTERM, ловушка в connect.sh выходит 143.
+      timeout: 60_000,
     });
     let stdout = "";
     let stderr = "";
@@ -671,8 +671,9 @@ describe("connect.sh: настоящие адаптеры Claude Code и Codex",
       expect(readFileSync(setup.claudeJson, "utf8")).toBe(CLAUDE_FOREIGN);
       expect(existsSync(path.join(setup.home, ".config", "taskless", "mcp-headers"))).toBe(false);
       removeRealHome(setup);
-      // Три запуска на нагруженном runner не помещаются в 90 с.
-    }, 300_000);
+      // Три запуска. С python3 не помещались в 90 с, пока /tmp тормозил
+      // импорты (CI-173); после -I запуск занимает секунды.
+    }, 120_000);
   }
 
   for (const runtime of ["node", "python3"]) {
@@ -766,13 +767,10 @@ esac
         expect(readFileSync(setup.codexToml, "utf8"), variant.name).toBe(variant.text);
         removeRealHome(setup);
       }
-      // tests-packages (прогон 43953284363): python3 семи вариантов не
-      // уложился в 180 с; node того же теста — 23 с. Локально python3
-      // занял 158 с, а соседний цикл на раннере был вдвое медленнее.
-      // 7 вариантов × 4 запуска. spawn даёт python3 до 180 с (выше: на
-      // загруженном self-hosted один запуск бывает дольше 60 с). После снятия
-      // лимита 60 с полный цикл локально перестал помещаться в прежние 600 с.
-    }, 1_800_000);
+      // 7 вариантов × 4 запуска. На раннере node проходил его за 23 с
+      // (прогон 43953284363), python3 — дольше 180 с: каждый импорт
+      // перечитывал раздутый /tmp. После -I (CI-173) python3 не медленнее node.
+    }, 300_000);
   }
 
   for (const runtime of ["node", "python3"]) {
@@ -808,9 +806,8 @@ esac
         expect(readFileSync(setup.codexToml, "utf8"), variant.name).toBe(variant.text);
         removeRealHome(setup);
       }
-      // 17 запусков на том же нагруженном runner: общий лимит запасом выше
-      // прежних 360 с, пока каждый запуск имеет право занять больше 60 с.
-    }, 1_200_000);
+      // 17 запусков, по секунде-две каждый; запас под нагруженный раннер.
+    }, 240_000);
   }
 
   for (const runtime of ["node", "python3"]) {
@@ -902,8 +899,8 @@ url = "https://old.example/mcp"
         expect(parsed.status, parsed.stderr).toBe(0);
         removeRealHome(setup);
       }
-      // Два варианта EOL × два запуска на нагруженном runner.
-    }, 300_000);
+      // Два варианта EOL × два запуска.
+    }, 120_000);
   }
 
   for (const runtime of ["node", "python3"]) {
@@ -1480,6 +1477,49 @@ esac
     expect(existsSync(path.join(home, ".config", "taskless", "device-key"))).toBe(false);
     rmSync(home, { recursive: true, force: true });
   }, 90_000);
+
+  // CI-173: помощник лежит в $TMPDIR, а python без -I ставит каталог скрипта
+  // первым в sys.path. Тогда json.py, подложенный в общий /tmp, импортируется
+  // вместо stdlib в процесс с ключом устройства. А на /tmp раннера с сотнями
+  // тысяч записей каждый импорт перечитывал каталог: секунды на импорт.
+  it("помощник на python3 не импортирует модули из TMPDIR", async () => {
+    const stub = await startStub();
+    const home = mkdtempSync(path.join(tmpdir(), "connect-pyiso-"));
+    const tmp = mkdtempSync(path.join(tmpdir(), "connect-pyiso-tmp-"));
+    const planted = ["json.py", "urllib.py"];
+    for (const name of planted) {
+      writeFileSync(path.join(tmp, name), `raise RuntimeError("подложенный ${name} из TMPDIR")\n`);
+    }
+    // mktemp без шаблона на macOS берёт DARWIN_USER_TEMP_DIR, а не TMPDIR.
+    // Обёртка ведёт себя как mktemp на Linux раннера: файл ложится в TMPDIR.
+    const bin = mkdtempSync(path.join(tmpdir(), "connect-pyiso-bin-"));
+    if (IS_MAC) {
+      writeFileSync(
+        path.join(bin, "mktemp"),
+        '#!/bin/sh\n[ $# -gt 0 ] && exec /usr/bin/mktemp "$@"\nexec /usr/bin/mktemp "$TMPDIR/tmp.XXXXXXXXXX"\n',
+      );
+      chmodSync(path.join(bin, "mktemp"), 0o755);
+    }
+    const conf = plant(home);
+    const env = {
+      PATH: `${bin}:${TEST_PATH}`,
+      TASKLESS_URL: stub.url,
+      TASKLESS_DEVICE_NAME: DEVICE,
+      TASKLESS_BROWSER: "true",
+      TASKLESS_CONNECT_STUB: "1",
+      TASKLESS_STUB_AGENTS: "claude-code",
+      TASKLESS_RUNTIME: "python3",
+      TMPDIR: tmp,
+    };
+    const first = await run(home, [], env);
+    expect(first.stderr).not.toContain("подложенный");
+    expect(first.code, first.stdout + first.stderr).toBe(0);
+    expect(first.stdout).toContain(FILE_KEY_LINE);
+    expect(countMarker(readFileSync(conf, "utf8"), "claude-code")).toBe(1);
+    // Свои временные файлы скрипт за собой убирает.
+    expect(readdirSync(tmp).sort()).toEqual(planted);
+    for (const dir of [home, tmp, bin]) rmSync(dir, { recursive: true, force: true });
+  }, 60_000);
 
   it("slow_down: три опроса, пауза растёт на 5 с, потом ключ", async () => {
     const stub = await startStub();
@@ -2413,8 +2453,8 @@ describe("connect.sh: личная память", () => {
         rmSync(home, { recursive: true, force: true });
         rmSync(emptyHome, { recursive: true, force: true });
         // Семь запусков подряд. На tests-packages (прогон 43921027962) python3
-        // не уложился в 90 с: vitest оборвал тест на строке it, без ассерта.
-      }, 300_000);
+        // не уложился в 90 с из-за раздутого /tmp; это снял -I (CI-173).
+      }, 120_000);
 
       it("--memory on/off шлёт PUT без ключа в argv; dry-run и ошибки не скрывает", async () => {
         const stub = await startStub();
@@ -2463,7 +2503,7 @@ describe("connect.sh: личная память", () => {
         rmSync(home, { recursive: true, force: true });
         rmSync(noKeyHome, { recursive: true, force: true });
         // Шесть запусков подряд, тот же запас, что у соседнего теста на семь.
-      }, 240_000);
+      }, 120_000);
 
       it("--import-memory проверяет JSON, делит 650 записей на 3 запроса и печатает отчёт и ошибки", async () => {
         const stub = await startStub();
@@ -2549,8 +2589,8 @@ describe("connect.sh: личная память", () => {
         expect(existsSync(batch)).toBe(true);
         rmSync(home, { recursive: true, force: true });
         rmSync(noKeyHome, { recursive: true, force: true });
-        // Двенадцать запусков (включая четыре кода отказа). 120 с — меньше 15 с на запуск.
-      }, 360_000);
+        // Двенадцать запусков (включая четыре кода отказа): 15 с на запуск.
+      }, 180_000);
 
       it("одни пропуски не считаются найденной памятью и не дают шагов чтения", async () => {
         const stub = await startStub();

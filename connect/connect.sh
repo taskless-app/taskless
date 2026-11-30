@@ -2671,7 +2671,10 @@ TASKLESS_CONNECT_NODE_END
 
 run_helper() {
   if [ "$RUNTIME" = "python3" ]; then
-    python3 "$HELPER" "$@"
+    # -I: без каталога скрипта в sys.path, PYTHON* и user site. Помощник лежит
+    # в общем $TMPDIR: чужой json.py оттуда иначе импортируется раньше stdlib,
+    # а /tmp с сотнями тысяч записей перечитывается на каждый импорт (CI-173).
+    python3 -I "$HELPER" "$@"
   else
     node "$HELPER" "$@"
   fi

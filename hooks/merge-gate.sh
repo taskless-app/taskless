@@ -37,7 +37,7 @@ deny() {
 
 # Переменную хук читает из окружения САМОГО агента, а не из перехваченной команды:
 # префикс `TASKLESS_MERGE_GATE=off gh pr merge` гейт не снимает, и это намеренно.
-ESCAPE="Снять гейт может человек: смержить из своего терминала или перезапустить агента с TASKLESS_MERGE_GATE=off в окружении."
+ESCAPE="A human can lift the gate: merge from their own terminal or restart the agent with TASKLESS_MERGE_GATE=off in its environment."
 [ "${TASKLESS_MERGE_GATE:-on}" = "off" ] && exit 0
 
 tool="$(printf '%s' "$input" | sed -n 's/.*"tool_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1)"
@@ -55,7 +55,7 @@ ref="$(printf '%s' "$cmd" | sed -n 's#.*\(https://github\.com/[^ "'"'"';&|]*/pul
 [ -n "$ref" ] || ref="$(printf '%s' "$cmd" | sed -n 's#.*pulls/\([0-9][0-9]*\)/merge.*#\1#p' | head -n1)"
 [ -n "$ref" ] || ref="$(printf '%s' "$cmd" | sed -n 's/.*gh[[:space:]][[:space:]]*pr[[:space:]][[:space:]]*merge[[:space:]][[:space:]]*#\{0,1\}\([0-9][0-9]*\).*/\1/p' | head -n1)"
 [ -n "$ref" ] || ref="$(gh pr view --json url --jq .url 2>/dev/null)"
-[ -n "$ref" ] || deny "Не понял, какой PR мержится. Укажи его явно — gh pr merge <номер или ссылка>. $ESCAPE"
+[ -n "$ref" ] || deny "Can't tell which PR is being merged. Name it explicitly — gh pr merge <number or URL>. $ESCAPE"
 
 # -R/--repo передаём в gh pr: для номера PR это репозиторий. Для ссылки gh сам -R
 # не слушает, поэтому репозиторий для Actions ниже берём из ссылки gh pr view, не из -R.
@@ -67,10 +67,10 @@ gh_pr() {
 }
 
 JQ='.[] | .bucket + " " + .name'
-scope="обязательные проверки"
+scope="required checks"
 checks="$(gh_pr checks "$ref" --required --json name,bucket --jq "$JQ" 2>&1)"
 if printf '%s' "$checks" | grep -qi 'no required checks'; then
-  scope="проверки PR (обязательных у репозитория нет)"
+  scope="PR checks (the repo has no required checks)"
   checks="$(gh_pr checks "$ref" --json name,bucket --jq "$JQ" 2>&1)"
 fi
 # no checks reported — все проверки PR, не «нет обязательных». gh 2.88 пишет это
@@ -85,13 +85,13 @@ if printf '%s' "$checks" | grep -qi 'no checks reported' && ! printf '%s' "$chec
   checks=""
   # 10 минут — NO_CI_GRACE_MS демона роя. Моложе этого CI мог ещё не завести джобы.
   GRACE_S=600
-  headmeta="$(gh_pr view "$ref" --json headRefOid,url --jq '[.headRefOid, .url] | join(" ")' 2>&1)" || deny "Не смог узнать HEAD PR $ref: $headmeta. $ESCAPE"
+  headmeta="$(gh_pr view "$ref" --json headRefOid,url --jq '[.headRefOid, .url] | join(" ")' 2>&1)" || deny "Couldn't get HEAD of PR $ref: $headmeta. $ESCAPE"
   sha="${headmeta%% *}"
   prurl="${headmeta#* }"
   case "$sha" in
-    *[!0-9a-fA-F]*) deny "Не смог узнать HEAD PR $ref: $headmeta. $ESCAPE" ;;
+    *[!0-9a-fA-F]*) deny "Couldn't get HEAD of PR $ref: $headmeta. $ESCAPE" ;;
   esac
-  [ "${#sha}" -ge 7 ] || deny "Не смог узнать HEAD PR $ref: $headmeta. $ESCAPE"
+  [ "${#sha}" -ge 7 ] || deny "Couldn't get HEAD of PR $ref: $headmeta. $ESCAPE"
   sha7="$(printf '%.7s' "$sha")"
 
   src="$prurl"
@@ -107,43 +107,43 @@ if printf '%s' "$checks" | grep -qi 'no checks reported' && ! printf '%s' "$chec
   esac
   case "$nwo" in
     [A-Za-z0-9._-][A-Za-z0-9._-]*/[A-Za-z0-9._-][A-Za-z0-9._-]*) ;;
-    *) deny "Не смог узнать репозиторий PR $ref: ${src}. $ESCAPE" ;;
+    *) deny "Couldn't get the repo of PR $ref: ${src}. $ESCAPE" ;;
   esac
 
-  runs="$(gh api "repos/${nwo}/actions/runs?head_sha=${sha}&per_page=1" --jq .total_count 2>&1)" || deny "Не смог узнать прогоны Actions на коммите ${sha7}: $runs. $ESCAPE"
+  runs="$(gh api "repos/${nwo}/actions/runs?head_sha=${sha}&per_page=1" --jq .total_count 2>&1)" || deny "Couldn't get Actions runs on commit ${sha7}: $runs. $ESCAPE"
   case "$runs" in
-    ""|*[!0-9]*) deny "Не смог узнать прогоны Actions на коммите ${sha7}: $runs. $ESCAPE" ;;
+    ""|*[!0-9]*) deny "Couldn't get Actions runs on commit ${sha7}: $runs. $ESCAPE" ;;
   esac
-  [ "$runs" -gt 0 ] && deny "CI на коммите ${sha7} уже заведён, проверки ещё не появились. Подожди. $ESCAPE"
+  [ "$runs" -gt 0 ] && deny "CI on commit ${sha7} has already started, checks have not appeared yet. Wait. $ESCAPE"
 
-  flows="$(gh api "repos/${nwo}/actions/workflows" --jq .total_count 2>&1)" || deny "Не смог узнать workflow репозитория ${nwo}: $flows. $ESCAPE"
+  flows="$(gh api "repos/${nwo}/actions/workflows" --jq .total_count 2>&1)" || deny "Couldn't get workflows of repo ${nwo}: $flows. $ESCAPE"
   case "$flows" in
-    ""|*[!0-9]*) deny "Не смог узнать workflow репозитория ${nwo}: $flows. $ESCAPE" ;;
+    ""|*[!0-9]*) deny "Couldn't get workflows of repo ${nwo}: $flows. $ESCAPE" ;;
   esac
   if [ "$flows" -gt 0 ]; then
-    age="$(gh api "repos/${nwo}/commits/${sha}" --jq '(now - (.commit.committer.date | fromdateiso8601)) | floor' 2>&1)" || deny "Не смог узнать возраст коммита ${sha7}: $age. $ESCAPE"
+    age="$(gh api "repos/${nwo}/commits/${sha}" --jq '(now - (.commit.committer.date | fromdateiso8601)) | floor' 2>&1)" || deny "Couldn't get age of commit ${sha7}: $age. $ESCAPE"
     case "$age" in
-      ""|*[!0-9]*) deny "Не смог узнать возраст коммита ${sha7}: $age. $ESCAPE" ;;
+      ""|*[!0-9]*) deny "Couldn't get age of commit ${sha7}: $age. $ESCAPE" ;;
     esac
-    [ "$age" -lt "$GRACE_S" ] && deny "Проверок на коммите пока нет: CI мог ещё не завестись (новый пуш отменяет старый прогон). Подожди пару минут. $ESCAPE"
+    [ "$age" -lt "$GRACE_S" ] && deny "No checks on the commit yet: CI may not have started (a new push cancels the old run). Wait a couple of minutes. $ESCAPE"
   fi
 fi
 
 # Строка, которая не похожа на «состояние имя», — это ошибка gh, а не проверка.
 broken="$(printf '%s\n' "$checks" | grep -vE '^(pass|fail|pending|skipping|cancel) ' | grep -v '^[[:space:]]*$' | head -n1)"
-[ -z "$broken" ] || deny "Не смог узнать проверки PR $ref: $broken. $ESCAPE"
+[ -z "$broken" ] || deny "Couldn't get checks of PR $ref: $broken. $ESCAPE"
 
 failed="$(printf '%s\n' "$checks" | grep -E '^(fail|cancel) ' | sed 's/^[a-z]* //' | tr '\n' ',' | sed 's/,$//; s/,/, /g')"
-[ -z "$failed" ] || deny "Мерж $ref отложен: упали $scope — $failed. Почини и дождись зелёного. $ESCAPE"
+[ -z "$failed" ] || deny "Merge of $ref deferred: $scope failed — $failed. Fix them and wait for green. $ESCAPE"
 
 pending="$(printf '%s\n' "$checks" | grep -E '^pending ' | sed 's/^[a-z]* //' | tr '\n' ',' | sed 's/,$//; s/,/, /g')"
-[ -z "$pending" ] || deny "Мерж $ref отложен: ещё идут $scope — $pending. Дождись, пока они позеленеют. $ESCAPE"
+[ -z "$pending" ] || deny "Merge of $ref deferred: $scope still running — $pending. Wait until they turn green. $ESCAPE"
 
 # Пустой ответ законен: защита ветки ревью не требует. Ненулевой код gh — запрет.
-decision="$(gh_pr view "$ref" --json reviewDecision --jq .reviewDecision 2>/dev/null)" || deny "Не смог прочитать решение ревью PR $ref — повтори позже. $ESCAPE"
+decision="$(gh_pr view "$ref" --json reviewDecision --jq .reviewDecision 2>/dev/null)" || deny "Couldn't read the review decision of PR $ref — retry later. $ESCAPE"
 case "$decision" in
-  CHANGES_REQUESTED) deny "Мерж $ref отложен: в ревью запрошены правки. Сначала закрой замечания. $ESCAPE" ;;
-  REVIEW_REQUIRED) deny "Мерж $ref отложен: защита ветки требует одобренного ревью, а его нет. $ESCAPE" ;;
+  CHANGES_REQUESTED) deny "Merge of $ref deferred: review requested changes. Address the comments first. $ESCAPE" ;;
+  REVIEW_REQUIRED) deny "Merge of $ref deferred: branch protection requires an approved review, and there is none. $ESCAPE" ;;
 esac
 
 exit 0

@@ -1,6 +1,6 @@
 ---
 name: taskless-check
-description: Проверка перед сдачей — запуском, а не чтением кода, с доказательствами в критериях приёмки задачи. Вызывай, когда работа готова и её пора сдавать, когда отчитываешься по критериям или проверяешь чужую сдачу. Не вызывай посреди работы над кодом — там хватает тестов того, что трогаешь (это taskless-build).
+description: Verification before handoff — by running, not by reading code, with evidence in the task's acceptance criteria. Use when the work is done and due for handoff, when reporting on criteria, or when checking someone else's handoff. Not mid-coding — tests of what you touch are enough there (that's taskless-build).
 ---
 
 Правила проекта главнее этого набора: где его CLAUDE.md, AGENTS.md или собственные skills расходятся с текстом ниже, следуй проекту.

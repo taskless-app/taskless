@@ -1,6 +1,6 @@
 ---
 name: taskless-shape
-description: Разбор задачи, которую нельзя сделать сразу — новая фича, развилка в подходах, риск или работа больше чем на один PR. Ведёт от посылки к короткой спеке документом в Taskless и дереву подзадач с критериями приёмки. Не вызывай для ясной мелкой задачи — её сразу делают по taskless-build.
+description: Breaking down a task that can't be done right away — a new feature, a fork between approaches, a risk, or work for more than one PR. Goes from premise to a short spec as a Taskless document and a subtask tree with acceptance criteria. Not for a clear small task — that goes straight to taskless-build.
 ---
 
 Правила проекта главнее этого набора: где его CLAUDE.md, AGENTS.md или собственные skills расходятся с текстом ниже, следуй проекту.

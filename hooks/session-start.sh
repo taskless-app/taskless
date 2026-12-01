@@ -21,7 +21,7 @@ print_context() {
   if [ -z "${TASKLESS_SWARM_DRONE:-}" ] && [ -z "${SWARM_TASK_SLUG:-}" ] && origin_in_swarm "."; then
     text="$text
 
-Позови swarm_watch и взведи Monitor на wsUrl."
+Call swarm_watch and arm Monitor on wsUrl."
   fi
   printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":%s}}\n' \
     "$(json_str "$text")"

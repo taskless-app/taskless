@@ -160,7 +160,7 @@ if client_has_monitor; then
   origin_in_swarm "$cwd" || exit 0
   tape_monitor_live && exit 0
   printf '{"decision":"block","reason":%s}\n' \
-    "$(json_str "лента оркестратора не взведена: swarm_watch → Monitor")"
+    "$(json_str "orchestrator feed not armed: swarm_watch → Monitor")"
   exit 0
 fi
 
@@ -178,4 +178,4 @@ tail -n 250 "$t" 2>/dev/null | grep -q '"name":"[^"]*swarm_wait_event"' && exit 
 tail -n 2000 "$t" 2>/dev/null | grep -qE '"name":"[^"]*swarm_(wait_event|attention|list_runs|run_upsert|host_command)"' || exit 0
 
 printf '{"decision":"block","reason":%s}\n' \
-  "$(json_str "Сессия работает с роем, а в этом ходе не было swarm_wait_event — надзор встанет до следующего слова человека. Продолжи цикл: swarm_wait_event с курсором, разбери события (вопросы дронов — swarm_answer, упавших — логом и wake), затем снова ожидание. Если следить вправду незачем — скажи это явно в ответе, а не молча завершай ход.")"
+  "$(json_str "This session works with the swarm, but this turn had no swarm_wait_event — supervision stops until the human's next message. Continue the loop: swarm_wait_event with the cursor, handle events (drone questions — swarm_answer, failed drones — log and wake), then wait again. If there is truly nothing to watch, say so explicitly in your reply instead of silently ending the turn.")"

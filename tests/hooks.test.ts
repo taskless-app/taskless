@@ -160,7 +160,7 @@ describe("merge-gate.sh", () => {
   it("проверок нет, на коммите есть прогон Actions — запрет", () => {
     const out = run("merge-gate.sh", "gh pr merge 12", { ...noChecks, STUB_RUNS: "1" });
     expect(denied(out)).toBe(true);
-    expect(out).toContain("уже заведён");
+    expect(out).toContain("has already started");
     expect(out).toContain(HEAD_SHA.slice(0, 7));
     JSON.parse(out);
   });
@@ -173,7 +173,7 @@ describe("merge-gate.sh", () => {
       STUB_AGE: "120",
     });
     expect(denied(out)).toBe(true);
-    expect(out).toContain("Подожди пару минут");
+    expect(out).toContain("Wait a couple of minutes");
     JSON.parse(out);
   });
 
@@ -194,7 +194,7 @@ describe("merge-gate.sh", () => {
       STUB_RUNS: "1",
     });
     expect(denied(out)).toBe(true);
-    expect(out).toContain("уже заведён");
+    expect(out).toContain("has already started");
     JSON.parse(out);
   });
 
@@ -205,17 +205,17 @@ describe("merge-gate.sh", () => {
       STUB_RUNS: "1",
     });
     expect(denied(out)).toBe(true);
-    expect(out).toContain("уже заведён");
+    expect(out).toContain("has already started");
     JSON.parse(out);
   });
 
   // Ответ на упавшем вызове такой, что без «|| deny» именно на нём хук пропустил бы мерж.
   it.each<[string, Record<string, string>, string]>([
-    ["head", { ...noChecks, STUB_RUNS: "0", STUB_WORKFLOWS: "0" }, "Не смог узнать HEAD PR"],
-    ["runs", { ...noChecks, STUB_RUNS: "0", STUB_WORKFLOWS: "0" }, "прогоны Actions"],
-    ["workflows", { ...noChecks, STUB_RUNS: "0", STUB_WORKFLOWS: "0" }, "workflow репозитория"],
-    ["commits", { ...noChecks, STUB_RUNS: "0", STUB_WORKFLOWS: "3", STUB_AGE: "900" }, "возраст коммита"],
-    ["review", { STUB_REQUIRED: "pass ci\n", STUB_REVIEW: "APPROVED" }, "Не смог прочитать решение ревью"],
+    ["head", { ...noChecks, STUB_RUNS: "0", STUB_WORKFLOWS: "0" }, "Couldn't get HEAD of PR"],
+    ["runs", { ...noChecks, STUB_RUNS: "0", STUB_WORKFLOWS: "0" }, "Actions runs"],
+    ["workflows", { ...noChecks, STUB_RUNS: "0", STUB_WORKFLOWS: "0" }, "workflows of repo"],
+    ["commits", { ...noChecks, STUB_RUNS: "0", STUB_WORKFLOWS: "3", STUB_AGE: "900" }, "age of commit"],
+    ["review", { STUB_REQUIRED: "pass ci\n", STUB_REVIEW: "APPROVED" }, "Couldn't read the review decision"],
   ])("gh упал на %s — запрет", (fail, env, text) => {
     const out = run("merge-gate.sh", "gh pr merge 12", { ...env, STUB_FAIL: fail });
     expect(denied(out)).toBe(true);
@@ -330,7 +330,7 @@ describe("session-start.sh", () => {
     expect(res.status).toBe(0);
     expect(res.stderr).toBe("");
     expect(res.stdout.length).toBeLessThanOrEqual(1500);
-    expect(res.stdout).toContain("Правила проекта главнее этого набора");
+    expect(res.stdout).toContain("Project rules override this kit");
   });
 
   it("api-url на тестовый сервер — выжимка в additionalContext, ключ идёт Bearer, JSON валиден", async () => {
@@ -343,7 +343,7 @@ describe("session-start.sh", () => {
     expect(res.stderr).toBe("");
     expect(server.authorization()).toBe("Bearer tldev_test");
     const text = context(res.stdout);
-    expect(text).toContain("Правила проекта главнее этого набора");
+    expect(text).toContain("Project rules override this kit");
     expect(text).toContain("Сначала суть");
     expect(text).toContain("перевод строки");
   });
@@ -379,7 +379,7 @@ describe("session-start.sh", () => {
     const res = await startAsync(dir, unsafeUrl);
     expect(res.status).toBe(0);
     expect(server.requests()).toBe(0);
-    expect(context(res.stdout)).toContain("Правила проекта главнее этого набора");
+    expect(context(res.stdout)).toContain("Project rules override this kit");
     expect(res.stdout).not.toContain("не запрашивать");
   });
 
@@ -395,7 +395,7 @@ describe("session-start.sh", () => {
     expect(res.status).toBe(0);
     expect(recipient.requests()).toBe(0);
     expect(foreign.requests()).toBe(0);
-    expect(context(res.stdout)).toContain("Правила проекта главнее этого набора");
+    expect(context(res.stdout)).toContain("Project rules override this kit");
     expect(res.stdout).not.toContain("утечка через userinfo");
   });
 
@@ -410,9 +410,9 @@ describe("session-start.sh", () => {
     const res = await startAsync(dir, undefined, extraEnv);
     expect(res.status).toBe(0);
     expect(server.requests()).toBe(0);
-    expect(context(res.stdout)).toContain("Правила проекта главнее этого набора");
+    expect(context(res.stdout)).toContain("Project rules override this kit");
     expect(res.stdout).not.toContain("не для дрона");
-    expect(res.stdout).not.toContain("взведи Monitor");
+    expect(res.stdout).not.toContain("arm Monitor");
   });
 
   it("swarm_my_repos с облака попадает в кэш и в свод", async () => {
@@ -446,7 +446,7 @@ describe("session-start.sh", () => {
     expect(res.status).toBe(0);
     expect(requests).toBe(2);
     expect(readFileSync(path.join(dir, ".config", "taskless", "swarm-repos"), "utf8")).toContain("acme/swarm");
-    expect(context(res.stdout)).toContain("Позови swarm_watch и взведи Monitor на wsUrl.");
+    expect(context(res.stdout)).toContain("Call swarm_watch and arm Monitor on wsUrl.");
     expect(context(res.stdout)).toContain("из облака");
   });
 
@@ -493,7 +493,7 @@ describe("session-start.sh", () => {
     const res = await startAsync(dir, undefined, swarmEnv());
     expect(res.status).toBe(0);
     expect(readFileSync(cache, "utf8")).toBe("");
-    expect(context(res.stdout)).not.toContain("взведи Monitor");
+    expect(context(res.stdout)).not.toContain("arm Monitor");
     expect(context(res.stdout)).toContain("из облака");
   });
 
@@ -521,7 +521,7 @@ describe("session-start.sh", () => {
     const res = await startAsync(dir, undefined, swarmEnv());
     expect(res.status).toBe(0);
     expect(readFileSync(cache, "utf8")).toBe("acme/swarm\n");
-    expect(context(res.stdout)).toContain("Позови swarm_watch и взведи Monitor на wsUrl.");
+    expect(context(res.stdout)).toContain("Call swarm_watch and arm Monitor on wsUrl.");
     expect(context(res.stdout)).toContain("из облака");
   }, 15_000);
 
@@ -533,7 +533,7 @@ describe("session-start.sh", () => {
     const res = await startAsync(dir, undefined, swarmEnv());
     expect(res.status).toBe(0);
     expect(readFileSync(cache, "utf8")).toBe("acme/swarm\n");
-    expect(context(res.stdout)).toContain("Позови swarm_watch и взведи Monitor на wsUrl.");
+    expect(context(res.stdout)).toContain("Call swarm_watch and arm Monitor on wsUrl.");
   });
 
   it("репозиторий роя — один раз просит взвести Monitor на wsUrl", async () => {
@@ -545,8 +545,8 @@ describe("session-start.sh", () => {
       STUB_REMOTE: "git@github.com:Acme/Swarm.git",
     });
     expect(res.status).toBe(0);
-    expect(context(res.stdout)).toContain("Позови swarm_watch и взведи Monitor на wsUrl.");
-    expect(context(res.stdout)).toContain("Правила проекта главнее этого набора");
+    expect(context(res.stdout)).toContain("Call swarm_watch and arm Monitor on wsUrl.");
+    expect(context(res.stdout)).toContain("Project rules override this kit");
   });
 
   it("чужой репозиторий на старте про ленту молчит", async () => {
@@ -558,7 +558,7 @@ describe("session-start.sh", () => {
       STUB_REMOTE: "https://github.com/Acme/Swarm.git",
     });
     expect(res.status).toBe(0);
-    expect(context(res.stdout)).not.toContain("взведи Monitor");
+    expect(context(res.stdout)).not.toContain("arm Monitor");
   });
 
   it("выжимка с ESC и BEL не ломает JSON стартового свода", async () => {
@@ -587,7 +587,7 @@ describe("session-start.sh", () => {
     expect(res.signal).toBeNull();
     expect(Date.now() - before).toBeLessThan(3000);
     expect(server.requests()).toBe(0);
-    expect(context(res.stdout)).toContain("Правила проекта главнее этого набора");
+    expect(context(res.stdout)).toContain("Project rules override this kit");
   }, 10_000);
 
   it.each(["sh", "dash", "bash"])("таймаут helper гасит дочерние процессы в %s", async (shell) => {
@@ -601,7 +601,7 @@ describe("session-start.sh", () => {
     const res = await startAsync(dir, undefined, { HELPER_PID_FILE: pidFile }, shell);
     expect(res.status).toBe(0);
     expect(res.stderr).toBe("");
-    expect(context(res.stdout)).toContain("Правила проекта главнее этого набора");
+    expect(context(res.stdout)).toContain("Project rules override this kit");
     const childPid = Number(readFileSync(pidFile, "utf8"));
     const isAlive = () => {
       try {
@@ -633,7 +633,7 @@ describe("session-start.sh", () => {
     expect(res.status).toBe(0);
     expect(res.stderr).toBe("");
     expect(Date.now() - before).toBeLessThan(3000);
-    expect(context(res.stdout)).toContain("Правила проекта главнее этого набора");
+    expect(context(res.stdout)).toContain("Project rules override this kit");
     const childPid = Number(readFileSync(pidFile, "utf8"));
     const isAlive = () => {
       try {
@@ -660,7 +660,7 @@ describe("session-start.sh", () => {
     const res = await startAsync(dir);
     expect(res.status).toBe(0);
     expect(res.stdout).not.toContain("captive portal");
-    expect(context(res.stdout)).toContain("Правила проекта главнее этого набора");
+    expect(context(res.stdout)).toContain("Project rules override this kit");
   });
 
   it("ответ в 1 МБ обрезается до 4000 байт выжимки", async () => {
@@ -685,7 +685,7 @@ describe("session-start.sh", () => {
     expect(res.signal).toBeNull();
     expect(Date.now() - before).toBeLessThan(3000);
     expect(res.stderr).toBe("");
-    expect(context(res.stdout)).toContain("Правила проекта главнее этого набора");
+    expect(context(res.stdout)).toContain("Project rules override this kit");
     expect(res.stdout).not.toContain("не должно попасть");
   });
 
@@ -908,7 +908,7 @@ describe("swarm-watch.sh (Stop-хук надзора роя)", () => {
   });
 
   // TASWM-677: Claude Code (CLAUDECODE=1) в репозитории роя сторожит ленту, а не swarm_wait_event.
-  const TAPE = "лента оркестратора не взведена: swarm_watch → Monitor";
+  const TAPE = "orchestrator feed not armed: swarm_watch → Monitor";
   const swarmHome = (repos: string[]) => {
     const dir = mkdtempSync(path.join(tmpdir(), "kit-swarm-repos-"));
     const file = path.join(dir, ".config", "taskless", "swarm-repos");

@@ -1,6 +1,6 @@
 ---
 name: taskless-ship
-description: Сдача работы — PR со ссылкой на задачу, ожидание обязательных проверок, мерж по правилам проекта и закрытие задачи после мержа. Вызывай, когда код готов и проверен и пора открывать PR, мержить или закрывать задачу. Не вызывай посреди работы и до проверки (это taskless-check).
+description: Handing off work — a PR linking the task, waiting for required checks, merging per project rules and closing the task after merge. Use when code is done and verified and it's time to open a PR, merge or close the task. Not mid-work or before verification (that's taskless-check).
 ---
 
 Правила проекта главнее этого набора: где его CLAUDE.md, AGENTS.md или собственные skills расходятся с текстом ниже, следуй проекту.

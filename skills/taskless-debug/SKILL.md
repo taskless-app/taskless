@@ -1,6 +1,6 @@
 ---
 name: taskless-debug
-description: Систематическая отладка — первопричина до фикса. Вызывай, когда нашёлся баг, упал тест, сломалась сборка или код ведёт себя непонятно, и особенно когда первая быстрая правка не помогла. Не вызывай для новой фичи без поломки (это taskless-build) и для вопросов, как устроен код.
+description: Systematic debugging — root cause before fix. Use when you find a bug, a test fails, the build breaks or code behaves unexpectedly, and especially when the first quick fix didn't help. Not for a new feature with nothing broken (that's taskless-build) or for questions about how code works.
 ---
 
 Правила проекта главнее этого набора: где его CLAUDE.md, AGENTS.md или собственные skills расходятся с текстом ниже, следуй проекту.

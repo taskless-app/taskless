@@ -1,6 +1,6 @@
 ---
 name: taskless-watch
-description: Лента оркестратора роя. Вызывай в репозитории роя, когда взводишь Monitor на wsUrl из swarm_watch, и когда пришло уведомление, что монитор истёк. Не вызывай для обычной задачи вне надзора и в репозитории, которого нет в swarm_my_repos.
+description: Swarm orchestrator feed. Use in a swarm repo when arming Monitor on the wsUrl from swarm_watch, and when notified that the monitor expired. Not for an ordinary task outside supervision, or in a repo not listed in swarm_my_repos.
 ---
 
 Правила проекта главнее этого набора: где его CLAUDE.md, AGENTS.md или собственные skills расходятся с текстом ниже, следуй проекту.

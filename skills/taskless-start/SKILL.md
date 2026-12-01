@@ -1,6 +1,6 @@
 ---
 name: taskless-start
-description: Вход в работу по задаче. Вызывай, когда просят взять задачу, сделать фичу, починить баг или поменять что-то в коде — по слагу, ссылке или просьбой в чате. Решает, делать сразу, разобрать через taskless-shape или вернуть задачу автору. Не вызывай на вопрос без работы — объяснить код, рассказать о статусе, найти файл.
+description: Entry into work on a task. Use when asked to take a task, build a feature, fix a bug or change something in code — by slug, link or a chat request. Decides whether to do it right away, break it down via taskless-shape, or return the task to its author. Not for a question with no work — explaining code, reporting status, finding a file.
 ---
 
 Правила проекта главнее этого набора: где его CLAUDE.md, AGENTS.md или собственные skills расходятся с текстом ниже, следуй проекту.

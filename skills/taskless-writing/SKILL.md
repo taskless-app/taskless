@@ -1,6 +1,6 @@
 ---
 name: taskless-writing
-description: Русский текст для людей без ИИ-канцелярита. Вызывай, когда пишешь или правишь по-русски то, что прочтёт человек — пост, письмо, документацию, строку интерфейса, описание релиза, комментарий в задаче или PR, отчёт человеку со списком задач. И по просьбе «перепиши по-человечески», «убери ИИ-стиль». Для кода и английского текста не нужен.
+description: Russian text for people without AI officialese. Use when writing or editing in Russian anything a person will read — a post, email, docs, UI string, release notes, task or PR comment, a report to a person listing tasks. Also on requests like «перепиши по-человечески», «убери ИИ-стиль». Not needed for code or English text.
 ---
 
 Правила проекта главнее этого набора: где его CLAUDE.md, AGENTS.md или собственные skills расходятся с текстом ниже, следуй проекту.

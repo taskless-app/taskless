@@ -1,6 +1,6 @@
 ---
 name: taskless-build
-description: Как делать подзадачу — лестница минимализма, критерии приёмки как первые тесты, красный тест до кода, коммиты со слагом задачи. Вызывай, когда пишешь код по ясной задаче или подзадаче из дерева, в том числе когда чинишь баг. Не вызывай для разбора большой задачи (это taskless-shape) и для вопросов без правки кода.
+description: How to build a subtask — the minimalism ladder, acceptance criteria as first tests, red test before code, commits with the task slug. Use when writing code for a clear task or a subtask from the tree, including when fixing a bug. Not for breaking down a large task (that's taskless-shape) or for questions without a code change.
 ---
 
 Правила проекта главнее этого набора: где его CLAUDE.md, AGENTS.md или собственные skills расходятся с текстом ниже, следуй проекту.

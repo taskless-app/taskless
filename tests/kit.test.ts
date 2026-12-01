@@ -127,6 +127,23 @@ describe("skills набора", () => {
   });
 });
 
+// MCP-131: свод для модели по-английски (дешевле в токенах), но людям агент пишет на их языке.
+describe("CONTEXT.md", () => {
+  const text = readFileSync(path.join(root, "CONTEXT.md"), "utf8");
+
+  it("людям — на языке пользователя, русский — по taskless-writing", () => {
+    const rule = text.split("\n").find((l) => l.includes("in the user's language"));
+    expect(rule).toBeTruthy();
+    expect(rule).toContain("taskless-writing");
+  });
+
+  it("каждый skill набора назван в своде", () => {
+    for (const name of ["start", "shape", "build", "check", "review", "debug", "ship", "writing"]) {
+      expect(text).toContain(`- taskless-${name} — `);
+    }
+  });
+});
+
 // Проверки на заведомо сломанных skills: пока skills/ пуст, только они и
 // показывают, что проверка вообще что-то ловит.
 describe("checkSkills ловит нарушения", () => {

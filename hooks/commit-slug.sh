@@ -48,5 +48,5 @@ branch="$(git rev-parse --abbrev-ref HEAD 2>/dev/null)"
 printf '%s' "$branch" | grep -qE "$SLUG" && exit 0
 
 printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":%s}}\n' \
-  "$(json_str "В сообщении коммита нет слага задачи вида PROJ-42, и в имени ветки его нет. Если коммит по задаче Taskless — добавь слаг в сообщение, а если у проекта свой формат коммитов — трейлером Task: PROJ-42 или в описание PR. Коммит не блокирую.")"
+  "$(json_str "No task slug like PROJ-42 in the commit message or the branch name. If the commit is for a Taskless task, add the slug to the message; if the project has its own commit format, use a Task: PROJ-42 trailer or the PR description. The commit is not blocked.")"
 exit 0

@@ -1,13 +1,14 @@
-Taskless: процесс работы с задачами.
-Правила проекта главнее этого набора: где CLAUDE.md, AGENTS.md или skills проекта расходятся с ним, следуй проекту.
-Задачу в сообщении человеку называй ссылкой, а не голым слагом: [MCP-12](url), url — из ответа get_task или list_tasks. PR — тоже ссылкой.
-Skills набора:
-- taskless-start — вход в любую задачу: контекст, сырая постановка, мелкое сразу в работу.
-- taskless-shape — фича или развилка: посылка, короткая спека документом, дерево подзадач.
-- taskless-build — подзадача: критерии приёмки как первые тесты, красный тест до кода.
-- taskless-check — перед сдачей: проверка запуском, доказательства в критериях задачи.
-- taskless-review — ревью своего и чужого PR по классам дефектов.
-- taskless-debug — баг или падающий тест: первопричина до фикса.
-- taskless-ship — PR со ссылкой на задачу, обязательные проверки, закрытие после мержа.
-- taskless-writing — русские тексты для людей без канцелярита.
-Тулов Taskless (get_task_context, save_spec) нет в списке — MCP не подключён: /mcp, сервер taskless, войти.
+Taskless: task workflow.
+Project rules override this kit: where the project's CLAUDE.md, AGENTS.md or skills differ from it, follow the project.
+Write everything people read (comments, task and PR descriptions, chat replies) in the user's language, not the language of these instructions; Russian text — per the taskless-writing skill.
+In a message to a person, name a task as a link, not a bare slug: [MCP-12](url), url from get_task or list_tasks. A PR — as a link too.
+Kit skills:
+- taskless-start — entry into any task: context, unclear task statement, small tasks done right away.
+- taskless-shape — feature or fork in approach: premise, short spec as a document, subtask tree.
+- taskless-build — subtask: acceptance criteria as first tests, red test before code.
+- taskless-check — before handoff: verify by running, evidence in the task's criteria.
+- taskless-review — review of your own and others' PRs by defect class.
+- taskless-debug — bug or failing test: root cause before fix.
+- taskless-ship — PR linked to the task, required checks, closing after merge.
+- taskless-writing — Russian text for people without officialese.
+No Taskless tools (get_task_context, save_spec) in your list — MCP not connected: /mcp, server taskless, log in.

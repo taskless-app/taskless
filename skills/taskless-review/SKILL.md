@@ -1,6 +1,6 @@
 ---
 name: taskless-review
-description: Ревью диффа по классам дефектов — своего PR перед сдачей и чужого. Вызывай перед тем, как отдать работу, когда просят посмотреть PR и когда пришли замечания к твоему. Не вызывай для проверки запуском (это taskless-check) и для разбора задачи до кода.
+description: Diff review by defect class — your own PR before handoff and others' PRs. Use before handing off work, when asked to look at a PR, and when review comments arrive on yours. Not for verification by running (that's taskless-check) or for breaking down a task before code.
 ---
 
 Правила проекта главнее этого набора: где его CLAUDE.md, AGENTS.md или собственные skills расходятся с текстом ниже, следуй проекту.

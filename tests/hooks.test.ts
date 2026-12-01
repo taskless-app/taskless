@@ -49,6 +49,11 @@ exit 1
     `#!/bin/sh
 case "$*" in
   *"rev-parse --abbrev-ref HEAD"*) printf '%s\\n' "\${STUB_BRANCH:-main}"; exit 0 ;;
+  *"remote get-url origin"*)
+    [ -n "\${STUB_REMOTE:-}" ] || exit 1
+    printf '%s\\n' "$STUB_REMOTE"
+    exit 0
+    ;;
 esac
 exit 1
 `,
@@ -266,6 +271,7 @@ describe("session-start.sh", () => {
     let authorization: string | undefined;
     let requests = 0;
     const server = createServer((req, res) => {
+      req.resume();
       requests++;
       authorization = req.headers.authorization;
       setTimeout(() => {
@@ -349,7 +355,8 @@ describe("session-start.sh", () => {
     writeFileSync(path.join(dir, ".config", "taskless", "api-url"), `${server.url}\r\n`);
     const res = await startAsync(dir);
     expect(res.status).toBe(0);
-    expect(server.requests()).toBe(1);
+    // Выжимка и список репозиториев роя уходят параллельно: два запроса, не один.
+    expect(server.requests()).toBe(2);
     expect(context(res.stdout)).toContain("прочитано после CRLF");
   });
 
@@ -405,6 +412,153 @@ describe("session-start.sh", () => {
     expect(server.requests()).toBe(0);
     expect(context(res.stdout)).toContain("Правила проекта главнее этого набора");
     expect(res.stdout).not.toContain("не для дрона");
+    expect(res.stdout).not.toContain("взведи Monitor");
+  });
+
+  it("swarm_my_repos с облака попадает в кэш и в свод", async () => {
+    const dir = home();
+    withKey(dir);
+    const { createServer } = await import("node:http");
+    let requests = 0;
+    const server = createServer((req, res) => {
+      req.resume();
+      requests += 1;
+      if ((req.url ?? "").includes("/mcp")) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({
+          result: { structuredContent: { repos: [{ repoFullName: "Acme/Swarm" }] } },
+        }));
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
+      res.end("## Личная память\n- из облака");
+    });
+    servers.push(server);
+    server.listen(0, "127.0.0.1");
+    await new Promise<void>((resolve) => server.once("listening", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("no test server port");
+    withApiUrl(dir, `http://127.0.0.1:${address.port}/api`);
+    const res = await startAsync(dir, undefined, {
+      PATH: `${stubDir}:${process.env.PATH ?? ""}`,
+      STUB_REMOTE: "git@github.com:Acme/Swarm.git",
+    });
+    expect(res.status).toBe(0);
+    expect(requests).toBe(2);
+    expect(readFileSync(path.join(dir, ".config", "taskless", "swarm-repos"), "utf8")).toContain("acme/swarm");
+    expect(context(res.stdout)).toContain("Позови swarm_watch и взведи Monitor на wsUrl.");
+    expect(context(res.stdout)).toContain("из облака");
+  });
+
+  const seedRepos = (dir: string, text: string) => {
+    const file = path.join(dir, ".config", "taskless", "swarm-repos");
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, text);
+    return file;
+  };
+  // stubDir заполняется в beforeAll, после тела describe. Путь стаба — внутри теста.
+  const swarmEnv = () => ({
+    PATH: `${stubDir}:${process.env.PATH ?? ""}`,
+    STUB_REMOTE: "git@github.com:Acme/Swarm.git",
+  });
+
+  it("отказ swarm_not_enabled стирает кэш и не просит ленту", async () => {
+    const dir = home();
+    withKey(dir);
+    const cache = seedRepos(dir, "acme/swarm\n");
+    const { createServer } = await import("node:http");
+    const server = createServer((req, res) => {
+      req.resume();
+      if ((req.url ?? "").includes("/mcp")) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          result: {
+            content: [{ type: "text", text: "Error: swarm_not_enabled" }],
+            isError: true,
+          },
+        }));
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
+      res.end("## Личная память\n- из облака");
+    });
+    servers.push(server);
+    server.listen(0, "127.0.0.1");
+    await new Promise<void>((resolve) => server.once("listening", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("no test server port");
+    withApiUrl(dir, `http://127.0.0.1:${address.port}/api`);
+    const res = await startAsync(dir, undefined, swarmEnv());
+    expect(res.status).toBe(0);
+    expect(readFileSync(cache, "utf8")).toBe("");
+    expect(context(res.stdout)).not.toContain("взведи Monitor");
+    expect(context(res.stdout)).toContain("из облака");
+  });
+
+  it("обрыв SSE с ключом repos без целого имени не стирает кэш", async () => {
+    const dir = home();
+    withKey(dir);
+    const cache = seedRepos(dir, "acme/swarm\n");
+    const { createServer } = await import("node:http");
+    const server = createServer((req, res) => {
+      req.resume();
+      if ((req.url ?? "").includes("/mcp")) {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write('event: message\ndata: {"result":{"structuredContent":{"repos":[');
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
+      res.end("## Личная память\n- из облака");
+    });
+    servers.push(server);
+    server.listen(0, "127.0.0.1");
+    await new Promise<void>((resolve) => server.once("listening", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("no test server port");
+    withApiUrl(dir, `http://127.0.0.1:${address.port}/api`);
+    const res = await startAsync(dir, undefined, swarmEnv());
+    expect(res.status).toBe(0);
+    expect(readFileSync(cache, "utf8")).toBe("acme/swarm\n");
+    expect(context(res.stdout)).toContain("Позови swarm_watch и взведи Monitor на wsUrl.");
+    expect(context(res.stdout)).toContain("из облака");
+  }, 15_000);
+
+  it("мёртвый api-url не стирает кэш репозиториев", async () => {
+    const dir = home();
+    withKey(dir);
+    const cache = seedRepos(dir, "acme/swarm\n");
+    withApiUrl(dir, "http://127.0.0.1:1/api");
+    const res = await startAsync(dir, undefined, swarmEnv());
+    expect(res.status).toBe(0);
+    expect(readFileSync(cache, "utf8")).toBe("acme/swarm\n");
+    expect(context(res.stdout)).toContain("Позови swarm_watch и взведи Monitor на wsUrl.");
+  });
+
+  it("репозиторий роя — один раз просит взвести Monitor на wsUrl", async () => {
+    const dir = home();
+    mkdirSync(path.join(dir, ".config", "taskless"), { recursive: true });
+    writeFileSync(path.join(dir, ".config", "taskless", "swarm-repos"), "acme/swarm\n");
+    const res = await startAsync(dir, undefined, {
+      PATH: `${stubDir}:${process.env.PATH ?? ""}`,
+      STUB_REMOTE: "git@github.com:Acme/Swarm.git",
+    });
+    expect(res.status).toBe(0);
+    expect(context(res.stdout)).toContain("Позови swarm_watch и взведи Monitor на wsUrl.");
+    expect(context(res.stdout)).toContain("Правила проекта главнее этого набора");
+  });
+
+  it("чужой репозиторий на старте про ленту молчит", async () => {
+    const dir = home();
+    mkdirSync(path.join(dir, ".config", "taskless"), { recursive: true });
+    writeFileSync(path.join(dir, ".config", "taskless", "swarm-repos"), "other/repo\n");
+    const res = await startAsync(dir, undefined, {
+      PATH: `${stubDir}:${process.env.PATH ?? ""}`,
+      STUB_REMOTE: "https://github.com/Acme/Swarm.git",
+    });
+    expect(res.status).toBe(0);
+    expect(context(res.stdout)).not.toContain("взведи Monitor");
   });
 
   it("выжимка с ESC и BEL не ломает JSON стартового свода", async () => {
@@ -546,12 +700,165 @@ describe("session-start.sh", () => {
   });
 });
 
+describe("swarm-repo.sh", () => {
+  const cacheOf = (dir: string) => path.join(dir, ".config", "taskless", "swarm-repos");
+  const homeWith = (text: string) => {
+    const dir = mkdtempSync(path.join(tmpdir(), "kit-swarm-repo-"));
+    const file = cacheOf(dir);
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, text);
+    return dir;
+  };
+  const save = (dir: string, body: string) => {
+    const res = spawnSync(
+      "sh",
+      ["-c", '. "$1"; save_swarm_repos_body "$2"; echo $?', "sh", hook("swarm-repo.sh"), body],
+      { encoding: "utf8", env: { ...process.env, HOME: dir } },
+    );
+    return { status: res.status ?? 1, code: res.stdout.trim() };
+  };
+
+  it("целый список переписывает кэш", () => {
+    const dir = homeWith("acme/old\n");
+    const body = JSON.stringify({
+      result: { structuredContent: { repos: [{ repoFullName: "Acme/Swarm" }, { repoFullName: "Acme/Other" }] } },
+    });
+    const saved = save(dir, body);
+    expect(saved.status).toBe(0);
+    expect(saved.code).toBe("0");
+    expect(readFileSync(cacheOf(dir), "utf8")).toBe("acme/other\nacme/swarm\n");
+  });
+
+  it("пустой repos обнуляет кэш", () => {
+    const dir = homeWith("acme/old\n");
+    const saved = save(dir, JSON.stringify({ result: { structuredContent: { repos: [] } } }));
+    expect(saved.code).toBe("0");
+    expect(readFileSync(cacheOf(dir), "utf8")).toBe("");
+  });
+
+  it("isError со swarm_not_enabled без repos обнуляет кэш", () => {
+    const dir = homeWith("acme/old\n");
+    const body = JSON.stringify({
+      result: { content: [{ type: "text", text: "Error: swarm_not_enabled" }], isError: true },
+    });
+    expect(save(dir, body).code).toBe("0");
+    expect(readFileSync(cacheOf(dir), "utf8")).toBe("");
+  });
+
+  it("текст swarm_not_enabled без repos обнуляет кэш", () => {
+    const dir = homeWith("acme/old\n");
+    expect(save(dir, "Error: swarm_not_enabled").code).toBe("0");
+    expect(readFileSync(cacheOf(dir), "utf8")).toBe("");
+  });
+
+  it("обрыв repos без закрытого массива и без целого имени не стирает кэш", () => {
+    const dir = homeWith("acme/old\n");
+    const body = 'event: message\ndata: {"result":{"content":[{"type":"text","text":"x"}],"structuredContent":{"repos":[';
+    expect(save(dir, body).code).toBe("1");
+    expect(readFileSync(cacheOf(dir), "utf8")).toBe("acme/old\n");
+  });
+
+  it("обрыв после целого имени, но без ] массива, не стирает кэш", () => {
+    const dir = homeWith("acme/old\n");
+    const body = '{"result":{"structuredContent":{"repos":[{"repoFullName":"Acme/Swarm"}';
+    expect(save(dir, body).code).toBe("1");
+    expect(readFileSync(cacheOf(dir), "utf8")).toBe("acme/old\n");
+  });
+
+  it("тело без repos и без отказа не трогает кэш", () => {
+    const dir = homeWith("acme/old\n");
+    expect(save(dir, "curl: (28) timeout").code).toBe("1");
+    expect(readFileSync(cacheOf(dir), "utf8")).toBe("acme/old\n");
+  });
+
+  it("isError с пробелом без swarm_not_enabled не стирает кэш", () => {
+    const dir = homeWith("acme/old\n");
+    expect(save(dir, '{ "isError": true, "content": [] }').code).toBe("1");
+    expect(readFileSync(cacheOf(dir), "utf8")).toBe("acme/old\n");
+  });
+
+  it("isError rate_limited не стирает кэш", () => {
+    const dir = homeWith("acme/old\n");
+    const body = JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      result: { content: [{ type: "text", text: "Error: rate_limited" }], isError: true },
+    });
+    expect(save(dir, body).code).toBe("1");
+    expect(readFileSync(cacheOf(dir), "utf8")).toBe("acme/old\n");
+  });
+
+  it("isError ошибки БД и тот же текст в SSE-кадре не стирают кэш", () => {
+    const dir = homeWith("acme/old\n");
+    const body = JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      result: { content: [{ type: "text", text: "Error: Cant reach database server" }], isError: true },
+    });
+    expect(save(dir, body).code).toBe("1");
+    expect(readFileSync(cacheOf(dir), "utf8")).toBe("acme/old\n");
+    const sse = `event: message\ndata: ${body}`;
+    expect(save(dir, sse).code).toBe("1");
+    expect(readFileSync(cacheOf(dir), "utf8")).toBe("acme/old\n");
+  });
+
+  it("] внутри строки после repos не закрывает оборванный массив", () => {
+    const dir = homeWith("acme/old\n");
+    const body = '{"result":{"structuredContent":{"repos":[{"repoFullName":"keep/me","taskPrefix":"A]B"},{"repoFullName":"acme/swarm';
+    expect(save(dir, body).code).toBe("1");
+    expect(readFileSync(cacheOf(dir), "utf8")).toBe("acme/old\n");
+  });
+
+  it("] внутри строки целого массива не мешает записать имена", () => {
+    const dir = homeWith("acme/old\n");
+    const body = '{"result":{"structuredContent":{"repos":[{"repoFullName":"keep/me","taskPrefix":"A]B"},{"repoFullName":"Acme/Swarm"}]}}}';
+    expect(save(dir, body).code).toBe("0");
+    expect(readFileSync(cacheOf(dir), "utf8")).toBe("acme/swarm\nkeep/me\n");
+  });
+
+  it("срез до ключа repos при подстроке swarm_not_enabled в display не стирает кэш", () => {
+    const dir = homeWith("acme/old\n");
+    const full = JSON.stringify({
+      result: {
+        content: [{ type: "text", text: "- acme/swarm_not_enabled — проект TAS" }],
+        structuredContent: {
+          display: "- acme/swarm_not_enabled — проект TAS, workspace acme",
+          repos: [{ repoFullName: "acme/swarm_not_enabled", workspaceSlug: "acme", taskPrefix: "TAS" }],
+        },
+      },
+    });
+    const at = full.indexOf('"repos"');
+    expect(at).toBeGreaterThan(20);
+    const slice = full.slice(0, at - 20);
+    expect(slice).toContain("swarm_not_enabled");
+    expect(slice).not.toContain('"repos"');
+    expect(save(dir, slice).code).toBe("1");
+    expect(readFileSync(cacheOf(dir), "utf8")).toBe("acme/old\n");
+  });
+
+  it("имя репозитория swarm_not_enabled в целом ответе переписывает кэш", () => {
+    const dir = homeWith("acme/old\n");
+    const body = JSON.stringify({
+      result: {
+        structuredContent: {
+          display: "- acme/swarm_not_enabled",
+          repos: [{ repoFullName: "acme/swarm_not_enabled" }],
+        },
+      },
+    });
+    expect(save(dir, body).code).toBe("0");
+    expect(readFileSync(cacheOf(dir), "utf8")).toBe("acme/swarm_not_enabled\n");
+  });
+});
+
 describe("swarm-watch.sh (Stop-хук надзора роя)", () => {
   const runStop = (input: Record<string, unknown>, env: Record<string, string> = {}) => {
     const res = spawnSync("sh", [hook("swarm-watch.sh")], {
       input: JSON.stringify(input),
       encoding: "utf8",
-      env: { ...process.env, ...env },
+      // Сьют, запущенный из Claude Code или дрона, не должен менять ветку хука:
+      // CLAUDECODE и признаки дрона задаёт сам тест.
+      env: { ...process.env, CLAUDECODE: "", TASKLESS_SWARM_DRONE: "", SWARM_TASK_SLUG: "", ...env },
     });
     return { status: res.status ?? 0, stdout: res.stdout.trim() };
   };
@@ -596,6 +903,370 @@ describe("swarm-watch.sh (Stop-хук надзора роя)", () => {
   it("не блокирует чужую сессию: swarm-туров в окне 2000 нет", () => {
     const lines = Array.from({ length: 300 }, () => '"type":"text","text":"упоминание swarm_wait_event в тексте"');
     const r = runStop({ transcript_path: transcript(lines) });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toBe("");
+  });
+
+  // TASWM-677: Claude Code (CLAUDECODE=1) в репозитории роя сторожит ленту, а не swarm_wait_event.
+  const TAPE = "лента оркестратора не взведена: swarm_watch → Monitor";
+  const swarmHome = (repos: string[]) => {
+    const dir = mkdtempSync(path.join(tmpdir(), "kit-swarm-repos-"));
+    const file = path.join(dir, ".config", "taskless", "swarm-repos");
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, `${repos.join("\n")}\n`);
+    return dir;
+  };
+  const claude = (home: string, remote = "git@github.com:Acme/Swarm.git") => ({
+    CLAUDECODE: "1",
+    TASKLESS_SWARM_DRONE: "",
+    SWARM_TASK_SLUG: "",
+    HOME: home,
+    PATH: `${stubDir}:${process.env.PATH ?? ""}`,
+    STUB_REMOTE: remote,
+  });
+  const monitorLine = (ageMs: number, url = "wss://taskless.ru/api/swarm/orchestrator-feed?token=abc") =>
+    JSON.stringify({
+      type: "assistant",
+      timestamp: new Date(Date.now() - ageMs).toISOString(),
+      message: {
+        content: [{
+          type: "tool_use",
+          name: "Monitor",
+          input: {
+            ws: { url },
+            description: "дела оркестратора роя",
+            timeout_ms: 1_800_000,
+          },
+        }],
+      },
+    });
+
+  it("репозиторий роя без монитора — одна строка про ленту", () => {
+    const home = swarmHome(["acme/swarm"]);
+    const r = runStop(
+      { cwd: "/work", transcript_path: transcript([OTHER]) },
+      claude(home),
+    );
+    expect(r.status).toBe(0);
+    const body = JSON.parse(r.stdout) as { decision: string; reason: string };
+    expect(body.decision).toBe("block");
+    expect(body.reason).toBe(TAPE);
+  });
+
+  it("живой монитор ленты — тишина", () => {
+    const home = swarmHome(["acme/swarm"]);
+    const r = runStop(
+      { cwd: "/work", transcript_path: transcript([monitorLine(60_000), OTHER]) },
+      claude(home),
+    );
+    expect(r.status).toBe(0);
+    expect(r.stdout).toBe("");
+  });
+
+  it("длинный транскрипт (50 МБ) с живым монитором в конце — тишина за пару секунд, а не за пять", () => {
+    const home = swarmHome(["acme/swarm"]);
+    const filler = `${OTHER}\n`.repeat(Math.ceil((50 * 1024 * 1024) / (OTHER.length + 1)));
+    const file = transcript([filler + monitorLine(60_000), OTHER]);
+    try {
+      const started = Date.now();
+      const r = runStop({ cwd: "/work", transcript_path: file }, claude(home));
+      const took = Date.now() - started;
+      expect(r.status).toBe(0);
+      expect(r.stdout).toBe("");
+      // Старый проход tr по всему файлу: ~5 с. Порог с запасом на параллельные тесты.
+      expect(took).toBeLessThan(3000);
+    } finally {
+      rmSync(path.dirname(file), { recursive: true, force: true });
+    }
+  });
+
+  it("живой монитор виден при NUL в транскрипте", () => {
+    const home = swarmHome(["acme/swarm"]);
+    const file = transcript([monitorLine(60_000)]);
+    writeFileSync(file, Buffer.concat([readFileSync(file), Buffer.from([0])]));
+    const r = runStop(
+      { cwd: "/work", transcript_path: file },
+      claude(home),
+    );
+    expect(r.status).toBe(0);
+    expect(r.stdout).toBe("");
+  });
+
+  it("NUL перед timestamp не прячет истечение монитора", () => {
+    const home = swarmHome(["acme/swarm"]);
+    const line = JSON.stringify({
+      type: "assistant",
+      message: {
+        content: [{
+          type: "tool_use",
+          name: "Monitor",
+          input: {
+            ws: { url: "wss://taskless.ru/api/swarm/orchestrator-feed?token=abc" },
+            description: "дела оркестратора роя",
+            timeout_ms: 1_800_000,
+          },
+        }],
+      },
+      timestamp: new Date(Date.now() - 1_810_000).toISOString(),
+    });
+    const at = line.indexOf('"timestamp"');
+    expect(at).toBeGreaterThan(0);
+    const file = transcript([]);
+    writeFileSync(file, Buffer.concat([
+      Buffer.from(line.slice(0, at)),
+      Buffer.from([0]),
+      Buffer.from(line.slice(at)),
+    ]));
+    const r = runStop({ cwd: "/work", transcript_path: file }, claude(home));
+    expect(r.status).toBe(0);
+    expect(JSON.parse(r.stdout).reason).toBe(TAPE);
+  });
+
+  it("упавший Monitor не считается живым", () => {
+    const home = swarmHome(["acme/swarm"]);
+    const result = JSON.stringify({
+      type: "tool_result",
+      is_error: true,
+      content: "Error: url rejected",
+    });
+    const r = runStop(
+      { cwd: "/work", transcript_path: transcript([monitorLine(60_000), result]) },
+      claude(home),
+    );
+    expect(r.status).toBe(0);
+    expect(JSON.parse(r.stdout).reason).toBe(TAPE);
+  });
+
+  it("is_error с пробелом у Monitor тоже не живой", () => {
+    const home = swarmHome(["acme/swarm"]);
+    const result = '{"type":"tool_result","is_error": true,"content":"Error: url rejected"}';
+    const r = runStop(
+      { cwd: "/work", transcript_path: transcript([monitorLine(60_000), result]) },
+      claude(home),
+    );
+    expect(JSON.parse(r.stdout).reason).toBe(TAPE);
+  });
+
+  it("ошибка чужого тула не гасит живой Monitor", () => {
+    const home = swarmHome(["acme/swarm"]);
+    const line = JSON.stringify({
+      type: "assistant",
+      timestamp: new Date(Date.now() - 60_000).toISOString(),
+      message: {
+        content: [{
+          type: "tool_use",
+          id: "toolu_mon",
+          name: "Monitor",
+          input: {
+            ws: { url: "wss://taskless.ru/api/swarm/orchestrator-feed?token=abc" },
+            timeout_ms: 1_800_000,
+          },
+        }],
+      },
+    });
+    const other = JSON.stringify({
+      type: "user",
+      message: {
+        content: [{ type: "tool_result", tool_use_id: "toolu_other", is_error: true, content: "nope" }],
+      },
+    });
+    const r = runStop(
+      { cwd: "/work", transcript_path: transcript([line, other]) },
+      claude(home),
+    );
+    expect(r.stdout).toBe("");
+  });
+
+  it("tool_result с тем же id и is_error гасит Monitor", () => {
+    const home = swarmHome(["acme/swarm"]);
+    const line = JSON.stringify({
+      type: "assistant",
+      timestamp: new Date(Date.now() - 60_000).toISOString(),
+      message: {
+        content: [{
+          type: "tool_use",
+          id: "toolu_mon",
+          name: "Monitor",
+          input: {
+            ws: { url: "wss://taskless.ru/api/swarm/orchestrator-feed?token=abc" },
+            timeout_ms: 1_800_000,
+          },
+        }],
+      },
+    });
+    const bad = JSON.stringify({
+      type: "user",
+      message: {
+        content: [{ type: "tool_result", tool_use_id: "toolu_mon", is_error: true, content: "Error: url rejected" }],
+      },
+    });
+    const r = runStop(
+      { cwd: "/work", transcript_path: transcript([line, bad]) },
+      claude(home),
+    );
+    expect(JSON.parse(r.stdout).reason).toBe(TAPE);
+  });
+
+  it("is_error чужого результата на той же строке не гасит Monitor", () => {
+    const home = swarmHome(["acme/swarm"]);
+    const line = JSON.stringify({
+      type: "assistant",
+      timestamp: new Date(Date.now() - 60_000).toISOString(),
+      message: {
+        content: [{
+          type: "tool_use",
+          id: "toolu_mon",
+          name: "Monitor",
+          input: {
+            ws: { url: "wss://taskless.ru/api/swarm/orchestrator-feed?token=abc" },
+            timeout_ms: 1_800_000,
+          },
+        }],
+      },
+    });
+    const both = JSON.stringify({
+      type: "user",
+      message: {
+        content: [
+          { type: "tool_result", tool_use_id: "toolu_other", is_error: true, content: "nope" },
+          { type: "tool_result", tool_use_id: "toolu_mon", is_error: false, content: "listening" },
+        ],
+      },
+    });
+    const r = runStop(
+      { cwd: "/work", transcript_path: transcript([line, both]) },
+      claude(home),
+    );
+    expect(r.stdout).toBe("");
+  });
+
+  it("успешный tool_result и перевзвод после ошибки — тишина", () => {
+    const home = swarmHome(["acme/swarm"]);
+    const ok = JSON.stringify({ type: "tool_result", is_error: false, content: "listening" });
+    const fail = JSON.stringify({ type: "tool_result", is_error: true, content: "Error: url rejected" });
+    const live = runStop(
+      { cwd: "/work", transcript_path: transcript([monitorLine(60_000), ok]) },
+      claude(home),
+    );
+    expect(live.stdout).toBe("");
+    const rearmed = runStop(
+      { cwd: "/work", transcript_path: transcript([monitorLine(60_000), fail, monitorLine(10_000)]) },
+      claude(home),
+    );
+    expect(rearmed.stdout).toBe("");
+  });
+
+  it("origin с хвостом .git/ узнаётся как репозиторий роя", () => {
+    const home = swarmHome(["acme/swarm"]);
+    const r = runStop(
+      { cwd: "/work", transcript_path: transcript([OTHER]) },
+      claude(home, "https://github.com/Acme/Swarm.git/"),
+    );
+    expect(JSON.parse(r.stdout).reason).toBe(TAPE);
+  });
+
+  const realRepo = (origin: string) => {
+    const dir = mkdtempSync(path.join(tmpdir(), "kit-real-git-"));
+    const env = { ...process.env };
+    delete env.GIT_DIR;
+    delete env.GIT_WORK_TREE;
+    const init = spawnSync("git", ["init"], { cwd: dir, env, encoding: "utf8" });
+    expect(init.status).toBe(0);
+    const remote = spawnSync("git", ["remote", "add", "origin", origin], { cwd: dir, env, encoding: "utf8" });
+    expect(remote.status).toBe(0);
+    return dir;
+  };
+
+  it("GIT_DIR чужого репозитория не глушит Stop в репозитории роя", () => {
+    const home = swarmHome(["acme/swarm"]);
+    const swarm = realRepo("git@github.com:Acme/Swarm.git");
+    const foreign = realRepo("https://github.com/Other/Foreign.git");
+    const r = runStop(
+      { cwd: swarm, transcript_path: transcript([OTHER]) },
+      {
+        ...claude(home),
+        PATH: "/usr/bin:/bin",
+        GIT_DIR: path.join(foreign, ".git"),
+      },
+    );
+    expect(JSON.parse(r.stdout).reason).toBe(TAPE);
+  });
+
+  it("GIT_DIR репозитория роя не включает гейт в чужом каталоге", () => {
+    const home = swarmHome(["acme/swarm"]);
+    const swarm = realRepo("git@github.com:Acme/Swarm.git");
+    const foreign = realRepo("https://github.com/Other/Foreign.git");
+    const r = runStop(
+      { cwd: foreign, transcript_path: transcript([OTHER]) },
+      {
+        ...claude(home),
+        PATH: "/usr/bin:/bin",
+        GIT_DIR: path.join(swarm, ".git"),
+      },
+    );
+    expect(r.status).toBe(0);
+    expect(r.stdout).toBe("");
+  });
+
+  it("истёкший монитор — снова строка про ленту, последний перевзвод решает", () => {
+    const home = swarmHome(["acme/swarm"]);
+    const expired = runStop(
+      { cwd: "/work", transcript_path: transcript([monitorLine(31 * 60_000)]) },
+      claude(home),
+    );
+    expect(JSON.parse(expired.stdout).reason).toBe(TAPE);
+    const rearmed = runStop(
+      { cwd: "/work", transcript_path: transcript([monitorLine(31 * 60_000), monitorLine(60_000)]) },
+      claude(home),
+    );
+    expect(rearmed.stdout).toBe("");
+  });
+
+  it("вне репозитория роя хук молчит, даже если в транскрипте были туры роя", () => {
+    const home = swarmHome(["other/repo"]);
+    const r = runStop(
+      { cwd: "/work", transcript_path: transcript([OTHER]) },
+      claude(home),
+    );
+    expect(r.status).toBe(0);
+    expect(r.stdout).toBe("");
+  });
+
+  it("клиент без Monitor в репозитории роя — прежний текст про swarm_wait_event", () => {
+    const home = swarmHome(["acme/swarm"]);
+    const lines = Array.from({ length: 300 }, () => OTHER);
+    const r = runStop(
+      { cwd: "/work", transcript_path: transcript(lines) },
+      {
+        CLAUDECODE: "",
+        TASKLESS_SWARM_DRONE: "",
+        SWARM_TASK_SLUG: "",
+        HOME: home,
+        PATH: `${stubDir}:${process.env.PATH ?? ""}`,
+        STUB_REMOTE: "https://github.com/Acme/Swarm.git",
+      },
+    );
+    expect(r.stdout).toContain("swarm_wait_event");
+    expect(r.stdout).not.toContain(TAPE);
+  });
+
+  it("упоминание Monitor в тексте и чужой Monitor ленту не взводят", () => {
+    const home = swarmHome(["acme/swarm"]);
+    const text = '"type":"text","text":"Monitor orchestrator-feed в тексте"';
+    const other = monitorLine(60_000, "wss://example.test/logs");
+    const r = runStop(
+      { cwd: "/work", transcript_path: transcript([text, other]) },
+      claude(home),
+    );
+    expect(JSON.parse(r.stdout).reason).toBe(TAPE);
+  });
+
+  it("дрон в репозитории роя ленту не взводит", () => {
+    const home = swarmHome(["acme/swarm"]);
+    const r = runStop(
+      { cwd: "/work", transcript_path: transcript([OTHER]) },
+      { ...claude(home), TASKLESS_SWARM_DRONE: "1" },
+    );
     expect(r.status).toBe(0);
     expect(r.stdout).toBe("");
   });

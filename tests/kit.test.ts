@@ -93,6 +93,35 @@ describe("skills набора", () => {
     expect(checkSkills(path.join(root, "skills"))).toEqual([]);
   });
 
+  it("taskless-watch: истёкший монитор перевзводится тем же адресом", () => {
+    const text = readFileSync(path.join(root, "skills", "taskless-watch", "SKILL.md"), "utf8");
+    expect(text).toContain("тем же адресом");
+    expect(text).toContain("новый `swarm_watch`");
+    expect(text).toContain("Позови `swarm_watch` и взведи Monitor на `wsUrl`");
+  });
+
+  it("taskless-build: карта состояний одной строкой, перед красным тестом", () => {
+    const text = readFileSync(path.join(root, "skills", "taskless-build", "SKILL.md"), "utf8");
+    const mapAt = text.indexOf("Карта состояний");
+    const redAt = text.indexOf("увидеть красным");
+    expect(mapAt).toBeGreaterThan(-1);
+    expect(redAt).toBeGreaterThan(mapAt);
+    const line = text.split("\n").find((l) => l.includes("Карта состояний") || l.includes("состояния к нему относятся"));
+    expect(line).toBeTruthy();
+    for (const state of [
+      "ошибка или исключение зависимости",
+      "отмена или таймаут",
+      "рестарт процесса посреди операции",
+      "повторный или параллельный вызов",
+      "пусто или частично",
+      "чужие данные и права",
+      "старые данные и совместимость",
+      "вход, пришедший из свободного текста",
+    ]) {
+      expect(line).toContain(state);
+    }
+  });
+
   it("README содержит фразу, которой начинается каждый skill", () => {
     expect(readFileSync(path.join(root, "README.md"), "utf8")).toContain(PROJECT_RULES_FIRST);
   });

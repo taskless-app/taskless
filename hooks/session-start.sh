@@ -7,6 +7,8 @@
 # TAS-1117: TASKLESS_PLUGIN_HOOKS=off — все хуки плагина молчат, скиллы и MCP остаются.
 [ "${TASKLESS_PLUGIN_HOOKS:-}" = "off" ] && exit 0
 
+. "$(dirname "$0")/swarm-repo.sh"
+
 # JSON-строка из текста: переводы строк и табы в пробелы, кавычки и слэши вычищены —
 # так результат валиден на любом sed (тот же приём, что в commit-slug.sh и merge-gate.sh).
 json_str() {
@@ -14,8 +16,15 @@ json_str() {
 }
 
 print_context() {
+  text=$1
+  # Один раз за старт сессии, и только в репозитории роя. Дрону лента не нужна.
+  if [ -z "${TASKLESS_SWARM_DRONE:-}" ] && [ -z "${SWARM_TASK_SLUG:-}" ] && origin_in_swarm "."; then
+    text="$text
+
+Позови swarm_watch и взведи Monitor на wsUrl."
+  fi
   printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":%s}}\n' \
-    "$(json_str "$1")"
+    "$(json_str "$text")"
 }
 
 context=$(cat "$(dirname "$0")/../CONTEXT.md")
@@ -63,9 +72,29 @@ case $api_url in
 esac
 [ "$valid_url" = 1 ] || { print_context "$context"; exit 0; }
 
+# Список репозиториев роя — параллельно выжимке, тот же бюджет в 2 секунды.
+# Целый ответ и swarm_not_enabled без списка пишут кэш. Прочий isError,
+# обрыв и таймаут прошлый файл не трогают.
+repos_body=$(mktemp) || repos_body=""
+repos_pid=""
+if [ -n "$repos_body" ]; then
+  (
+    printf 'header = "Authorization: %s"\nheader = "Content-Type: application/json"\nheader = "Accept: application/json, text/event-stream"\n' "$authorization" | \
+      curl -fs --connect-timeout 1 --max-time 2 --config - \
+      --data '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"swarm_my_repos","arguments":{}}}' \
+      "${api_url%/}/mcp" 2>/dev/null | head -c 100000 >"$repos_body"
+  ) &
+  repos_pid=$!
+fi
+
 digest=$(printf 'header = "Authorization: %s"\n' "$authorization" | \
   curl -fs --connect-timeout 1 --max-time 2 --config - \
   "${api_url%/}/memory/personal/digest" 2>/dev/null | head -c 4000) || digest=""
+if [ -n "$repos_pid" ]; then
+  wait "$repos_pid" || true
+  save_swarm_repos_body "$(cat "$repos_body" 2>/dev/null || true)" || true
+  rm -f "$repos_body"
+fi
 case $digest in
   "## Личная память"*) ;;
   *) digest="" ;;

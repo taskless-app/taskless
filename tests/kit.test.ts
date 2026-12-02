@@ -1,5 +1,6 @@
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -51,40 +52,102 @@ describe("манифесты", () => {
     expect(marketplace.plugins![0]!.name).toBe(plugin.name);
   });
 
-  it(".mcp.json: сервер taskless по http с версией набора в X-Taskless-Kit", () => {
+  it(".mcp.json: сервер taskless по http, заголовки — через headersHelper", () => {
     const server = mcp.mcpServers?.taskless;
     expect(server?.type).toBe("http");
     expect(server?.url).toBe("https://taskless.ru/api/mcp");
-    expect(server?.headers?.["X-Taskless-Kit"]).toBe(plugin.version);
     expect(server?.headersHelper).toBe('node "${CLAUDE_PLUGIN_ROOT}/connect/plugin-headers.mjs"');
   });
 
-  it("plugin-headers вызывает постоянный helper, а без него оставляет OAuth", () => {
-    const home = mkdtempSync(path.join(tmpdir(), "plugin-headers-"));
-    const helper = path.join(home, ".config", "taskless", "mcp-headers");
+  // MCP-135: Claude Code хранит OAuth-вход MCP под ключом
+  // `имя|sha256(JSON.stringify({type, url, headers: headers || {}}))[:16]`.
+  // headersHelper в ключ не входит. Версия плагина в статических headers меняла
+  // ключ с каждым обновлением, и вход в Taskless слетал.
+  it(".mcp.json: ключ, под которым Claude Code хранит вход, не зависит от версии плагина", () => {
+    const server = mcp.mcpServers?.taskless;
+    const kitHeaders = Object.keys(server?.headers ?? {}).filter((h) => h.toLowerCase() === "x-taskless-kit");
+    expect(kitHeaders).toEqual([]);
+    const tokenKey = (text: string) => {
+      const s = (JSON.parse(text) as McpConfig).mcpServers!.taskless!;
+      const payload = JSON.stringify({ type: s.type, url: s.url, headers: s.headers || {} });
+      return createHash("sha256").update(payload).digest("hex").substring(0, 16);
+    };
+    const text = readFileSync(path.join(root, ".mcp.json"), "utf8");
+    expect(tokenKey(text.replaceAll(plugin.version!, "99.99.99"))).toBe(tokenKey(text));
+  });
+
+  describe("plugin-headers.mjs", () => {
     const script = path.join(root, "connect", "plugin-headers.mjs");
-    expect(readFileSync(script, "utf8")).toContain('["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", helper]');
-    const invoke = () => spawnSync(process.execPath, [script], {
-      env: { ...process.env, HOME: home },
-      encoding: "utf8",
+    const kit = { "X-Taskless-Kit": plugin.version };
+    let home = "";
+    afterEach(() => {
+      if (home) rmSync(home, { recursive: true, force: true });
+      home = "";
     });
-    const missing = invoke();
-    expect(missing.status, missing.stderr).toBe(0);
-    expect(JSON.parse(missing.stdout)).toEqual({});
-    mkdirSync(path.dirname(helper), { recursive: true });
-    writeFileSync(helper, '#!/bin/sh\nprintf \'{"Authorization":"Bearer tldev_test"}\\n\'\n');
-    chmodSync(helper, 0o700);
-    const present = invoke();
-    expect(present.status, present.stderr).toBe(0);
-    expect(JSON.parse(present.stdout)).toEqual({ Authorization: "Bearer tldev_test" });
-    const noShell = spawnSync(process.execPath, [script], {
-      env: { ...process.env, HOME: home, PATH: path.join(home, "missing-bin") },
-      encoding: "utf8",
+
+    function run(opts: { helper?: string; env?: NodeJS.ProcessEnv; scriptPath?: string } = {}) {
+      home ||= mkdtempSync(path.join(tmpdir(), "plugin-headers-"));
+      if (opts.helper !== undefined) {
+        const helper = path.join(home, ".config", "taskless", "mcp-headers");
+        mkdirSync(path.dirname(helper), { recursive: true });
+        writeFileSync(helper, `#!/bin/sh\n${opts.helper}\n`);
+        chmodSync(helper, 0o700);
+      }
+      const out = spawnSync(process.execPath, [opts.scriptPath ?? script], {
+        env: { ...process.env, HOME: home, ...opts.env },
+        encoding: "utf8",
+      });
+      expect(out.status, out.stderr).toBe(0);
+      return { headers: JSON.parse(out.stdout) as Record<string, string>, stderr: out.stderr };
+    }
+
+    it("Windows-ветка зовёт mcp-headers.ps1 через powershell -File", () => {
+      expect(readFileSync(script, "utf8")).toContain('["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", helper]');
     });
-    expect(noShell.status, noShell.stderr).toBe(0);
-    expect(noShell.stderr).toBe("");
-    expect(JSON.parse(noShell.stdout)).toEqual({});
-    rmSync(home, { recursive: true, force: true });
+
+    it("постоянного helper нет — только версия плагина, вход остаётся за OAuth", () => {
+      expect(run().headers).toEqual(kit);
+    });
+
+    it("helper есть — его заголовки вместе с версией плагина", () => {
+      const { headers } = run({ helper: `printf '{"Authorization":"Bearer tldev_test"}\\n'` });
+      expect(headers).toEqual({ Authorization: "Bearer tldev_test", ...kit });
+    });
+
+    it("shell не запустился — версия плагина, без шума в stderr", () => {
+      const out = run({ helper: "exit 0", env: { PATH: path.join(tmpdir(), "missing-bin") } });
+      expect(out.stderr).toBe("");
+      expect(out.headers).toEqual(kit);
+    });
+
+    it("helper упал или напечатал не объект строк — версия плагина всё равно уходит", () => {
+      expect(run({ helper: "echo 'нет ключа' >&2; exit 1" }).headers).toEqual(kit);
+      expect(run({ helper: "echo not-json" }).headers).toEqual(kit);
+      expect(run({ helper: `printf '{"Authorization":1}'` }).headers).toEqual(kit);
+      expect(run({ helper: `printf '["Authorization"]'` }).headers).toEqual(kit);
+    });
+
+    it("свой X-Taskless-Kit у helper не дублирует и не подменяет версию плагина", () => {
+      const { headers } = run({ helper: `printf '{"x-taskless-kit":"0.0.1","X-Other":"1"}'` });
+      expect(headers).toEqual({ "X-Other": "1", ...kit });
+    });
+
+    it("версия — из .claude-plugin/plugin.json рядом со скриптом, без него — из корневого plugin.json", () => {
+      const copy = mkdtempSync(path.join(tmpdir(), "plugin-copy-"));
+      try {
+        mkdirSync(path.join(copy, "connect"));
+        mkdirSync(path.join(copy, ".claude-plugin"));
+        const copied = path.join(copy, "connect", "plugin-headers.mjs");
+        writeFileSync(copied, readFileSync(script));
+        writeFileSync(path.join(copy, "plugin.json"), JSON.stringify({ version: "8.8.8" }));
+        writeFileSync(path.join(copy, ".claude-plugin", "plugin.json"), JSON.stringify({ version: "9.9.9" }));
+        expect(run({ scriptPath: copied }).headers).toEqual({ "X-Taskless-Kit": "9.9.9" });
+        rmSync(path.join(copy, ".claude-plugin"), { recursive: true });
+        expect(run({ scriptPath: copied }).headers).toEqual({ "X-Taskless-Kit": "8.8.8" });
+      } finally {
+        rmSync(copy, { recursive: true, force: true });
+      }
+    });
   });
 });
 

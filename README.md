@@ -83,6 +83,9 @@ claude --plugin-dir .
 `claude plugin update taskless@taskless-app` и `/reload-plugins`. Если плагин старее
 рекомендуемой версии, сервер Taskless попросит агента предложить обновление.
 
+После обновления с версии 0.2.5 или более ранней вход в Taskless в Claude Code может
+слететь один раз: войдите заново через `/mcp`, дальше вход сохраняется между версиями.
+
 ### Cursor
 
 Customize → From GitHub Repository → `taskless-app/taskless`. Cursor берёт плагин
@@ -137,8 +140,8 @@ gemini extensions install https://github.com/taskless-app/taskless
 Plugin Marketplace → Add → Add Plugin Marketplace → `https://github.com/taskless-app/taskless`,
 затем Personal → taskless-app → taskless → Install. Работает с новой сессии.
 
-- Работает: MCP (`.claude-plugin/plugin.json`, заголовок `X-Taskless-Kit`), skills —
-  ZCode берёт их по явному полю `skills` в манифесте, без него не видит.
+- Работает: MCP (`.claude-plugin/plugin.json`, `.mcp.json`), skills — ZCode берёт
+  их по явному полю `skills` в манифесте, без него не видит.
 - Хуки — тот же `hooks/claude.json`: ZCode принимает строгий JSON
   `hookSpecificOutput.additionalContext` и молча выбрасывает сырой вывод. Проверено
   живьём на macOS: свод на старте сессии, MCP и skills.
@@ -156,13 +159,19 @@ Plugin Marketplace → Add → Add Plugin Marketplace → `https://github.com/ta
   плагина в корне советует `"source": "url"`, но примера не даёт), отправляет ли
   заголовки из `mcp.json`, берёт ли в контекст обычный вывод хука `SessionStart`.
 - Gemini CLI: переносится ли расширение в Antigravity (`agy plugin import gemini`).
+- ZCode: запускает ли он `headersHelper` из `.mcp.json`. В коде ZCode 3.14.4 это поле
+  не упоминается; если не запускает, заголовка `X-Taskless-Kit` из ZCode не будет.
 
 ## Разработка
 
 `pnpm test` проверяет набор:
 
 - манифесты всех клиентов парсятся, имя и версия у них одни, а заголовок
-  `X-Taskless-Kit` в каждом MCP-конфиге равен версии плагина;
+  `X-Taskless-Kit` в `mcp.json` и `gemini-extension.json` равен версии плагина;
+- в `.mcp.json` версии нет: Claude Code хранит вход в MCP под ключом из `type`,
+  `url` и статических `headers`, и новая версия в заголовке сбрасывала бы вход.
+  `X-Taskless-Kit` для Claude Code печатает `connect/plugin-headers.mjs` (это
+  `headersHelper`), версию он берёт из `.claude-plugin/plugin.json`;
 - пути из манифестов ведут на существующие файлы, `hooks/hooks.json` нет, skills
   лежат в `skills/` у всех;
 - у каждого skill есть frontmatter `name` (равен каталогу, начинается с `taskless-`)

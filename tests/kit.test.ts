@@ -188,6 +188,30 @@ describe("skills набора", () => {
   it("README содержит фразу, которой начинается каждый skill", () => {
     expect(readFileSync(path.join(root, "README.md"), "utf8")).toContain(PROJECT_RULES_FIRST);
   });
+
+  // TAS-1192: макеты и отчёты — артефактом, ссылка в отчёте. Рядом со скринами,
+  // старый абзац про телефон и десктоп не переписывается.
+  it("taskless-check: макет и отчёт публикуют, ссылку кладут в отчёт", () => {
+    const skill = readFileSync(path.join(root, "skills", "taskless-check", "SKILL.md"), "utf8");
+    expect(skill).toContain("сними скрины на телефоне и на десктопе");
+    const start = skill.indexOf("## 4. Интерфейс — скрины");
+    const end = skill.indexOf("## 5. Отчёт по каждому критерию");
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const block = skill.slice(start, end);
+    expect(block).toContain("если в списке тулов есть `publish_artifact`");
+    expect(block).toContain("в отчёт");
+    expect(block).toContain("Макеты в `design/` не коммить");
+    expect(block).toContain("file://");
+    expect(block).toContain("files: [{ path, content }]");
+    expect(block).toContain("upload: { fileName, sizeBytes }");
+    expect(block).toContain("finalize_artifact({ draftId })");
+    expect(block).toContain("`localStorage` внутри артефакта не работает");
+    expect(block).toContain("preview: { uploadId }");
+    expect(block).toContain("`get_artifact`");
+    expect(block).toContain("`note`");
+    expect(block).not.toContain("packages/");
+  });
 });
 
 // MCP-131: свод для модели по-английски (дешевле в токенах), но людям агент пишет на их языке.
@@ -204,6 +228,17 @@ describe("CONTEXT.md", () => {
     for (const name of ["start", "shape", "build", "check", "review", "debug", "ship", "writing"]) {
       expect(text).toContain(`- taskless-${name} — `);
     }
+  });
+
+  // TAS-1192: свод грузится каждой сессией. Одна строка, по-английски, как остальной файл.
+  it("одна строка: publish_artifact в списке тулов — опубликовать и дать ссылку", () => {
+    const lines = text.split("\n").filter((l) => l.includes("publish_artifact"));
+    expect(lines).toHaveLength(1);
+    const line = lines[0]!;
+    expect(line).toContain("in your tool list");
+    expect(line).toContain("design/");
+    expect(line).toContain("file://");
+    expect(line).not.toMatch(/[А-Яа-яЁё]/);
   });
 });
 

@@ -11,4 +11,5 @@ Kit skills:
 - taskless-debug — bug or failing test: root cause before fix.
 - taskless-ship — PR linked to the task, required checks, closing after merge.
 - taskless-writing — Russian text for people without officialese.
+If `publish_artifact` is in your tool list, publish HTML, mockup, report, diagram, table or PDF for a person and give the link; no `design/` commit, off disk, no `file://`.
 No Taskless tools (get_task_context, save_spec) in your list — MCP not connected: /mcp, server taskless, log in.

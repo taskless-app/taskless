@@ -201,7 +201,7 @@ describe("skills набора", () => {
     const block = skill.slice(start, end);
     expect(block).toContain("если в списке тулов есть `publish_artifact`");
     expect(block).toContain("в отчёт");
-    expect(block).toContain("Макеты в `design/` не коммить");
+    expect(block).toContain("Макеты и отчёты в репозиторий не коммить — публикуй артефактом");
     expect(block).toContain("file://");
     expect(block).toContain("files: [{ path, content }]");
     expect(block).toContain("upload: { fileName, sizeBytes }");
@@ -236,7 +236,7 @@ describe("CONTEXT.md", () => {
     expect(lines).toHaveLength(1);
     const line = lines[0]!;
     expect(line).toContain("in your tool list");
-    expect(line).toContain("design/");
+    expect(line).toContain("never commit it");
     expect(line).toContain("file://");
     expect(line).not.toMatch(/[А-Яа-яЁё]/);
   });

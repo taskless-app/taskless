@@ -93,6 +93,14 @@ codex plugin add taskless@taskless-app
 
 Документация: [команды Codex CLI](https://developers.openai.com/codex/developer-commands#codex-plugin), [сборка плагина](https://developers.openai.com/plugins/build/plugins), [хуки и их одобрение](https://developers.openai.com/codex/hooks).
 
+## tl
+
+`tl` — консольный клиент того же MCP. Claude Code берёт его из `bin/` плагина: эту папку клиент сам кладёт в PATH команд Bash. У Codex и остальных агентов такой папки нет.
+
+`connect.sh` скачивает `tl.mjs` с того же сайта, откуда скачан сам установщик (по умолчанию `https://taskless.ru/tl.mjs`: база API без хвоста `/api`), кладёт файл в `~/.local/share/taskless/tl.mjs` и пишет запускатель `~/.local/bin/tl`. `connect.ps1` пишет `%USERPROFILE%\.local\bin\tl.cmd` на тот же файл. Если `~/.local/bin` нет в PATH, установщик печатает строку, как его добавить. Нет `node` — `tl` не ставится, в отчёте написано почему; агенты при этом подключаются. `--status` показывает, стоит ли `tl`. `--uninstall` убирает оба файла.
+
+Если `TASKLESS_URL` не `https://taskless.ru/api` и файла `~/.config/taskless/api-url` ещё нет, установщик пишет этот адрес первой строкой (база вместе с `/api`, если он был в адресе). Хук плагина и `tl` читают оттуда базу API и второй раз `/api` не клеят.
+
 ## Память агентов на диске
 
 `connect.sh` ищет только личные источники в домашнем каталоге и папки, явно переданные через `--memory-dir`. Файлы `CLAUDE.md` и `AGENTS.md` внутри репозиториев не забирает: это правила команды.

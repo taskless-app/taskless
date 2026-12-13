@@ -1,0 +1,37 @@
+#!/bin/sh
+# Находит свой путь и через симлинк: exec node <папка>/../tl/tl.mjs.
+# dirname — параметром оболочки, чтобы пустой PATH успел сказать «нужен node».
+set -eu
+
+target=$0
+while [ -L "$target" ]; do
+  link=$(readlink "$target") || {
+    printf '%s\n' "tl: не нашёл свой путь" >&2
+    exit 2
+  }
+  case $link in
+    /*) target=$link ;;
+    *)
+      case $target in
+        */*) target=${target%/*}/$link ;;
+        *) target=$link ;;
+      esac
+      ;;
+  esac
+done
+
+case $target in
+  */*) dir=${target%/*} ;;
+  *) dir=. ;;
+esac
+dir=$(CDPATH= cd -- "$dir" && pwd) || {
+  printf '%s\n' "tl: не нашёл свой путь" >&2
+  exit 2
+}
+
+if ! command -v node >/dev/null 2>&1; then
+  printf '%s\n' "tl: нужен node" >&2
+  exit 2
+fi
+
+exec node "$dir/../tl/tl.mjs" "$@"

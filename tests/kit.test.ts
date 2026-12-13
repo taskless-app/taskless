@@ -240,6 +240,31 @@ describe("CONTEXT.md", () => {
     expect(line).toContain("file://");
     expect(line).not.toMatch(/[А-Яа-яЁё]/);
   });
+
+  // MCP-159: тот же свод. Не больше четырёх строк. Цепочка, веер и отчёт — один
+  // Bash-скрипт с tl; одиночный вызов остаётся на MCP. Скилл под это не заводим.
+  it("tl: порог, один скрипт, schema, login, одиночный вызов — MCP", () => {
+    const lines = text.split("\n").filter((l) => /\btl\b/.test(l));
+    expect(lines.length).toBeGreaterThan(0);
+    expect(lines.length).toBeLessThanOrEqual(4);
+    const rule = lines.join(" ");
+    expect(rule).toContain("Three or more");
+    expect(rule).toContain("in a row");
+    expect(rule).toContain("id from the previous");
+    expect(rule).toContain("fan-out over a task list");
+    expect(rule).toContain("report across many tasks");
+    expect(rule).toContain("one Bash script");
+    expect(rule).toContain("tl call <tool> '<json>'");
+    expect(rule).toContain("jq");
+    expect(rule).toContain("gh");
+    expect(rule).toContain("git");
+    expect(rule).toContain("print only the result");
+    expect(rule).toContain("tl schema <tool>");
+    expect(rule).toContain("tl --help");
+    expect(rule).toContain("tl login");
+    expect(rule).toContain("A single call stays on MCP");
+    expect(rule).not.toMatch(/[А-Яа-яЁё]/);
+  });
 });
 
 // Проверки на заведомо сломанных skills: пока skills/ пуст, только они и

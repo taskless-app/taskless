@@ -2166,6 +2166,203 @@ function Test-AgentConnected([string]$id) {
   }
 }
 
+function Get-TlSharePath {
+  return (Join-Path (Join-Path (Join-Path (Join-Path (Get-HomeDir) ".local") "share") "taskless") "tl.mjs")
+}
+
+function Get-TlCmdPath {
+  return (Join-Path (Join-Path (Join-Path (Get-HomeDir) ".local") "bin") "tl.cmd")
+}
+
+function Test-NodePresent {
+  $cmd = Get-Command node -ErrorAction SilentlyContinue
+  return $null -ne $cmd
+}
+
+function Get-TlOrigin {
+  $base = Get-ApiBase
+  if ($base.EndsWith("/api")) { return $base.Substring(0, $base.Length - 4) }
+  return $base
+}
+
+function Write-ApiUrl {
+  $base = Get-ApiBase
+  if ($base -eq "https://taskless.ru/api") { return }
+  $file = Join-Path $tl.ConfigDir "api-url"
+  if (Test-Path -LiteralPath $file) { return }
+  if (-not (Test-Path -LiteralPath $tl.ConfigDir)) {
+    New-Item -ItemType Directory -Force -Path $tl.ConfigDir | Out-Null
+  }
+  $tmp = "$file.$PID.tmp"
+  [IO.File]::WriteAllText($tmp, "$base`n", (Get-Utf8))
+  Move-Item -LiteralPath $tmp -Destination $file -Force
+}
+
+function Invoke-NodeCheck([string]$path) {
+  # pwsh 7.4 может поднимать ненулевой код нативной команды в ошибку.
+  # Нам нужен код, а не исключение: отказ — это «не клиент», не обрыв сети.
+  # Windows PowerShell 5.1 (и pwsh до 7.2) при Stop делает из перенаправленного
+  # stderr нативной команды прерывающую ошибку, и отказ уходил в catch как
+  # «не скачал». Здесь Continue: stderr node просто выбрасываем.
+  $prev = $PSNativeCommandUseErrorActionPreference
+  $prevEap = $ErrorActionPreference
+  $PSNativeCommandUseErrorActionPreference = $false
+  $ErrorActionPreference = "Continue"
+  try {
+    & node --check $path 2>$null | Out-Null
+    return ($LASTEXITCODE -eq 0)
+  } finally {
+    $ErrorActionPreference = $prevEap
+    $PSNativeCommandUseErrorActionPreference = $prev
+  }
+}
+
+# Метка запускателя: по ней ставим, показываем и снимаем только свой tl.cmd,
+# чужую программу с тем же именем не трогаем.
+$TlMark = "taskless-tl-launcher"
+
+function Test-TlCmdOurs {
+  $cmd = Get-TlCmdPath
+  if (-not (Test-Path -LiteralPath $cmd)) { return $true }
+  if (-not (Test-Path -LiteralPath $cmd -PathType Leaf)) { return $false }
+  try {
+    return ([IO.File]::ReadAllText($cmd)).Contains($TlMark)
+  } catch {
+    return $false
+  }
+}
+
+function Save-UrlBytes([string]$url, [string]$dest) {
+  $req = [System.Net.HttpWebRequest]::Create($url)
+  $req.Method = "GET"
+  $req.Timeout = 30000
+  $req.ReadWriteTimeout = 30000
+  $req.AllowAutoRedirect = $true
+  $resp = $null
+  try {
+    $resp = $req.GetResponse()
+  } catch [System.Net.WebException] {
+    if (-not $_.Exception.Response) { throw $_.Exception.Message }
+    $resp = $_.Exception.Response
+  }
+  try {
+    $status = [int]$resp.StatusCode
+    $stream = $resp.GetResponseStream()
+    $ms = New-Object System.IO.MemoryStream
+    $buf = New-Object byte[] 8192
+    while (($n = $stream.Read($buf, 0, $buf.Length)) -gt 0) { $ms.Write($buf, 0, $n) }
+    $bytes = $ms.ToArray()
+    $stream.Close()
+    if ($status -ne 200) { throw "HTTP $status" }
+    $expected = [int64]$resp.ContentLength
+    if ($expected -ge 0 -and [int64]$bytes.Length -ne $expected) { throw "обрыв" }
+    if ($bytes.Length -eq 0) { throw "пусто" }
+    # node --check на файле без .mjs отклоняет и годный модуль. Пустой .mjs
+    # проверка принимает, поэтому пусто отсечено выше.
+    $tmpDir = Join-Path ([IO.Path]::GetTempPath()) ("tlcheck-" + [guid]::NewGuid().ToString("n"))
+    New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
+    $tmp = Join-Path $tmpDir "tl.mjs"
+    try {
+      [IO.File]::WriteAllBytes($tmp, $bytes)
+      if (-not (Invoke-NodeCheck $tmp)) { throw "not-tl" }
+      $dir = Split-Path -Parent $dest
+      if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+      if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Force }
+      Move-Item -LiteralPath $tmp -Destination $dest
+    } finally {
+      if (Test-Path -LiteralPath $tmpDir) { Remove-Item -LiteralPath $tmpDir -Recurse -Force }
+    }
+  } finally {
+    if ($resp) { $resp.Close() }
+  }
+}
+
+function Write-TlCmd {
+  $dest = Get-TlCmdPath
+  $dir = Split-Path -Parent $dest
+  if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+  $text = '@echo off' + "`r`n" + "rem ${TlMark}: installed by connect.ps1, removed by connect.ps1 --uninstall" + "`r`n" + 'node "%~dp0..\share\taskless\tl.mjs" %*' + "`r`n"
+  $tmp = "$dest.$PID.tmp"
+  [IO.File]::WriteAllText($tmp, $text, (Get-Utf8))
+  if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Force }
+  Move-Item -LiteralPath $tmp -Destination $dest
+}
+
+function Show-TlPathHint {
+  $want = ((Join-Path (Join-Path (Get-HomeDir) ".local") "bin") -replace "\\", "/").TrimEnd("/").ToLowerInvariant()
+  foreach ($dir in @($env:PATH -split ";")) {
+    if (-not $dir) { continue }
+    $norm = ($dir -replace "\\", "/").TrimEnd("/").ToLowerInvariant()
+    if ($norm -eq $want) { return }
+  }
+  Say 'Каталога ~/.local/bin нет в PATH. Добавь: $env:Path = "$env:USERPROFILE\.local\bin;" + $env:Path'
+}
+
+function Show-TlPreview {
+  if (-not (Test-NodePresent)) {
+    Say "tl не поставил бы: нет node. Поставь node и запусти установщик ещё раз."
+    return
+  }
+  if (-not (Test-TlCmdOurs)) {
+    Say "tl не поставил бы: ~/.local/bin/tl.cmd уже занят другой программой."
+    return
+  }
+  Say "tl: поставил бы в ~/.local/bin/tl.cmd"
+}
+
+function Install-Tl {
+  if (-not (Test-NodePresent)) {
+    Say "tl не поставил: нет node. Поставь node и запусти установщик ещё раз."
+    return
+  }
+  if (-not (Test-TlCmdOurs)) {
+    Say "tl не поставил: ~/.local/bin/tl.cmd уже занят другой программой, её не трогаю."
+    return
+  }
+  $url = "$(Get-TlOrigin)/tl.mjs"
+  try {
+    Save-UrlBytes $url (Get-TlSharePath)
+    Write-TlCmd
+    Say "tl: стоит в ~/.local/bin/tl.cmd"
+    Show-TlPathHint
+  } catch {
+    if ($_.Exception.Message -eq "not-tl") {
+      Say "tl: не поставлен — с сайта пришёл не tl.mjs"
+    } else {
+      Say "tl не поставил: не скачал $url ($($_.Exception.Message))"
+    }
+  }
+}
+
+function Show-TlStatus {
+  $share = Get-TlSharePath
+  $cmd = Get-TlCmdPath
+  if ((Test-Path -LiteralPath $share -PathType Leaf) -and (Test-Path -LiteralPath $cmd -PathType Leaf) -and (Test-TlCmdOurs)) {
+    Say "tl: стоит (~/.local/share/taskless/tl.mjs, ~/.local/bin/tl.cmd)"
+  } else {
+    Say "tl: не стоит"
+  }
+}
+
+function Remove-Tl {
+  # Чужой tl.cmd (без нашей метки) не снимаем.
+  $paths = @(Get-TlSharePath)
+  if ((Test-Path -LiteralPath (Get-TlCmdPath)) -and (Test-TlCmdOurs)) { $paths += Get-TlCmdPath }
+  $any = $false
+  foreach ($p in $paths) {
+    if (Test-Path -LiteralPath $p) { $any = $true }
+  }
+  if (-not $any) { return }
+  if ($tl.Dry) {
+    Say "tl: снял бы"
+    return
+  }
+  foreach ($p in $paths) {
+    if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force }
+  }
+  Say "tl: снято"
+}
+
 function Invoke-Install([string[]]$found, [string[]]$missing) {
   Say "Taskless: подключение агентов"
   Say ""
@@ -2178,6 +2375,7 @@ function Invoke-Install([string[]]$found, [string[]]$missing) {
     Say ""
     Show-Manuals $found
     Show-Missing $missing
+    Show-TlPreview
     Report-Memory
     return 0
   }
@@ -2189,6 +2387,8 @@ function Invoke-Install([string[]]$found, [string[]]$missing) {
   Show-Manuals $found
   Show-Missing $missing
   Save-Meta $found
+  Write-ApiUrl
+  Install-Tl
   Report-Memory
   return 0
 }
@@ -2215,6 +2415,7 @@ function Invoke-Status([string[]]$searched) {
     elseif (Test-AgentFound $id) { Say "$name`: найден, не подключён" }
     else { Say "$name`: не найден" }
   }
+  Show-TlStatus
   return 0
 }
 
@@ -2230,6 +2431,7 @@ function Invoke-Uninstall([string[]]$searched) {
       if ($tl.Dry) { Say "$name`: снял бы" } else { Say "$name`: снято" }
     }
   }
+  Remove-Tl
   if (Load-Key) {
     if ($tl.Dry) {
       Say "Ключ: отозвал бы."

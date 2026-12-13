@@ -7,8 +7,13 @@
 #
 # Режимы: без флагов подключает всех найденных; --dry-run только показывает;
 # --only claude-code,codex; --status; --uninstall снимает наши правки и
-# отзывает ключ. --memory-dir добавляет источники памяти, --memory on|off
-# меняет настройку, --import-memory отправляет согласованные записи.
+# отзывает ключ. Вместе с агентами ставит tl: клиент качается с того же
+# сайта (BASE без хвоста /api, файл /tl.mjs) в ~/.local/share/taskless/tl.mjs,
+# запускатель — ~/.local/bin/tl. Нет node — tl не ставим и пишем почему.
+# Тело качается во временный файл *.mjs и проходит node --check. Не прошло
+# (страница сайта, обрезок, не-JS) — старый файл не трогаем.
+# --memory-dir добавляет источники памяти, --memory on|off меняет настройку,
+# --import-memory отправляет согласованные записи.
 # Ключ — macOS Keychain (`security`), Linux libsecret
 # (`secret-tool`) плюс файл ~/.config/taskless/device-key с правами 600 для
 # MCP helper без D-Bus; без связки ключ хранится только в этом файле.
@@ -3373,6 +3378,276 @@ do_memory_import() {
   rm -f "$report" "$errors"
 }
 
+# Сайт, с которого скачан connect.sh: база API без хвоста /api.
+tl_origin() {
+  TL_ORIGIN=$BASE
+  case "$TL_ORIGIN" in
+    */api) TL_ORIGIN=${TL_ORIGIN%/api} ;;
+  esac
+  printf '%s' "$TL_ORIGIN"
+}
+
+write_api_url() {
+  [ "$BASE" = "https://taskless.ru/api" ] && return 0
+  TL_FILE="$CONFIG_DIR/api-url"
+  if [ -e "$TL_FILE" ] || [ -L "$TL_FILE" ]; then
+    return 0
+  fi
+  # Зовётся через ||: set -e тут не действует, цепочка через &&.
+  mkdir -p "$CONFIG_DIR" && TL_TMP=$(mktemp) || return 1
+  if ! { printf '%s\n' "$BASE" > "$TL_TMP" && mv "$TL_TMP" "$TL_FILE"; }; then
+    rm -f "$TL_TMP"
+    return 1
+  fi
+}
+
+fetch_tl_py() {
+  python3 -I -c '
+import sys, urllib.request
+dest, url = sys.argv[1], sys.argv[2]
+try:
+    with urllib.request.urlopen(url, timeout=30) as res:
+        body = res.read()
+        code = res.getcode()
+        declared = res.headers.get("Content-Length")
+    if code != 200 or not body:
+        sys.stderr.write("пусто\n" if code == 200 else "HTTP %s\n" % code)
+        sys.exit(1)
+    if declared is not None and int(declared) != len(body):
+        sys.stderr.write("обрыв\n")
+        sys.exit(1)
+    with open(dest, "wb") as fh:
+        fh.write(body)
+except Exception as exc:
+    sys.stderr.write("%s\n" % exc)
+    sys.exit(1)
+' "$1" "$2"
+}
+
+fetch_tl_node() {
+  node -e '
+const http = require("http");
+const https = require("https");
+const fs = require("fs");
+const dest = process.argv[1];
+const start = process.argv[2];
+function get(url, left) {
+  const lib = url.indexOf("https:") === 0 ? https : http;
+  const req = lib.get(url, (res) => {
+    const code = res.statusCode || 0;
+    if (code >= 300 && code < 400 && res.headers.location && left > 0) {
+      res.resume();
+      get(new URL(res.headers.location, url).href, left - 1);
+      return;
+    }
+    const chunks = [];
+    let done = false;
+    function fail(msg) {
+      if (done) return;
+      done = true;
+      console.error(msg);
+      process.exit(1);
+    }
+    function finish() {
+      if (done) return;
+      done = true;
+      const body = Buffer.concat(chunks);
+      const declared = res.headers["content-length"];
+      if (declared !== undefined && Number(declared) !== body.length) {
+        console.error("обрыв");
+        process.exit(1);
+      }
+      if (code !== 200 || body.length === 0) {
+        console.error(code !== 200 ? "HTTP " + code : "пусто");
+        process.exit(1);
+      }
+      fs.writeFileSync(dest, body);
+      process.exit(0);
+    }
+    res.on("data", (chunk) => chunks.push(chunk));
+    res.on("end", finish);
+    res.on("aborted", () => fail("обрыв"));
+    res.on("error", (err) => fail(err && err.message ? err.message : "обрыв"));
+    res.on("close", () => fail("обрыв"));
+  });
+  req.setTimeout(30000, () => {
+    req.destroy();
+    fail("таймаут");
+  });
+  req.on("error", (err) => fail(err && err.message ? err.message : "обрыв"));
+}
+function fail(msg) {
+  console.error(msg);
+  process.exit(1);
+}
+get(start, 5);
+' "$1" "$2"
+}
+
+# Метка запускателя: по ней install/status/uninstall отличают свой
+# ~/.local/bin/tl от чужой программы с тем же именем и чужую не трогают.
+TL_MARK="taskless-tl-launcher"
+
+# ~/.local/bin/tl наш: файла нет или в нём наша метка.
+tl_bin_ours() {
+  TL_BIN="$HOME/.local/bin/tl"
+  if [ ! -e "$TL_BIN" ] && [ ! -L "$TL_BIN" ]; then
+    return 0
+  fi
+  [ -f "$TL_BIN" ] && grep -q "$TL_MARK" "$TL_BIN" 2>/dev/null
+}
+
+# Ненулевой код — запускатель не записан. Зовётся в if-условии, где set -e
+# не действует, поэтому каждая запись проверяется явно.
+write_tl_launcher() {
+  # Временный файл рядом с целью: mv внутри одного каталога атомарен, и
+  # обрезанного запускателя без метки (его сочли бы чужим навсегда) не будет.
+  TL_TMP=$(mktemp "$HOME/.local/bin/.tl.XXXXXX") || return 1
+  cat > "$TL_TMP" <<'EOF' || { rm -f "$TL_TMP"; return 1; }
+#!/bin/sh
+# taskless-tl-launcher: поставлен connect.sh, снимается connect.sh --uninstall
+set -eu
+if ! command -v node >/dev/null 2>&1; then
+  printf '%s\n' "tl: нужен node" >&2
+  exit 2
+fi
+target=$0
+while [ -L "$target" ]; do
+  link=$(readlink "$target") || {
+    printf '%s\n' "tl: не нашёл свой путь" >&2
+    exit 2
+  }
+  case $link in
+    /*) target=$link ;;
+    *)
+      case $target in
+        */*) target=${target%/*}/$link ;;
+        *) target=$link ;;
+      esac
+      ;;
+  esac
+done
+case $target in
+  */*) dir=${target%/*} ;;
+  *) dir=. ;;
+esac
+dir=$(CDPATH= cd -- "$dir" && pwd) || {
+  printf '%s\n' "tl: не нашёл свой путь" >&2
+  exit 2
+}
+exec node "$dir/../share/taskless/tl.mjs" "$@"
+EOF
+  if ! mv "$TL_TMP" "$HOME/.local/bin/tl"; then
+    rm -f "$TL_TMP"
+    return 1
+  fi
+  chmod 755 "$HOME/.local/bin/tl"
+}
+
+say_tl_path_hint() {
+  case ":${PATH}:" in
+    *":${HOME}/.local/bin:"*) return 0 ;;
+  esac
+  printf '%s\n' 'Каталога ~/.local/bin нет в PATH. Добавь: export PATH="$HOME/.local/bin:$PATH"'
+}
+
+preview_tl() {
+  if ! command -v node >/dev/null 2>&1; then
+    printf '%s\n' "tl не поставил бы: нет node. Поставь node и запусти установщик ещё раз."
+    return 0
+  fi
+  if ! tl_bin_ours; then
+    printf '%s\n' "tl не поставил бы: ~/.local/bin/tl уже занят другой программой."
+    return 0
+  fi
+  printf '%s\n' "tl: поставил бы в ~/.local/bin/tl"
+}
+
+install_tl() {
+  if ! command -v node >/dev/null 2>&1; then
+    printf '%s\n' "tl не поставил: нет node. Поставь node и запусти установщик ещё раз."
+    return 0
+  fi
+  if ! tl_bin_ours; then
+    printf '%s\n' "tl не поставил: ~/.local/bin/tl уже занят другой программой, её не трогаю."
+    return 0
+  fi
+  TL_URL="$(tl_origin)/tl.mjs"
+  TL_DIR=$(mktemp -d)
+  TL_BODY="$TL_DIR/tl.mjs"
+  TL_ERR=$(mktemp)
+  TL_FETCH=0
+  if [ "$RUNTIME" = "python3" ]; then
+    fetch_tl_py "$TL_BODY" "$TL_URL" 2>"$TL_ERR" || TL_FETCH=1
+  else
+    fetch_tl_node "$TL_BODY" "$TL_URL" 2>"$TL_ERR" || TL_FETCH=1
+  fi
+  if [ "$TL_FETCH" = 1 ]; then
+    TL_REASON=$(head -n 1 "$TL_ERR" | tr -d '\r' | cut -c 1-200) || TL_REASON=
+    rm -rf "$TL_DIR"
+    rm -f "$TL_ERR"
+    [ -n "$TL_REASON" ] || TL_REASON="ошибка сети"
+    printf 'tl не поставил: не скачал %s (%s)\n' "$TL_URL" "$TL_REASON"
+    return 0
+  fi
+  rm -f "$TL_ERR"
+  # Пустой .mjs node --check принимает (exit 0). Обрезок, HTML и прочий не-JS — нет.
+  if [ ! -s "$TL_BODY" ] || ! node --check "$TL_BODY" >/dev/null 2>&1; then
+    rm -rf "$TL_DIR"
+    printf '%s\n' "tl: не поставлен — с сайта пришёл не tl.mjs"
+    return 0
+  fi
+  # Запись в ~/.local не должна ронять установщик: агенты уже подключены,
+  # а ~/.local бывает чужим (после sudo pip install --user). set -e в
+  # if-условии не действует, поэтому цепочка через &&.
+  TL_ERR=$(mktemp)
+  if ! { mkdir -p "$HOME/.local/share/taskless" "$HOME/.local/bin" &&
+    mv "$TL_BODY" "$HOME/.local/share/taskless/tl.mjs" &&
+    chmod 644 "$HOME/.local/share/taskless/tl.mjs" &&
+    write_tl_launcher; } 2>"$TL_ERR"; then
+    TL_REASON=$(head -n 1 "$TL_ERR" | tr -d '\r' | cut -c 1-200) || TL_REASON=
+    rm -rf "$TL_DIR"
+    rm -f "$TL_ERR"
+    [ -n "$TL_REASON" ] || TL_REASON="ошибка записи"
+    printf 'tl не поставил: не записал в ~/.local (%s)\n' "$TL_REASON"
+    return 0
+  fi
+  rm -rf "$TL_DIR"
+  rm -f "$TL_ERR"
+  printf '%s\n' "tl: стоит в ~/.local/bin/tl"
+  say_tl_path_hint
+}
+
+status_tl() {
+  if [ -f "$HOME/.local/share/taskless/tl.mjs" ] && [ -f "$HOME/.local/bin/tl" ] && tl_bin_ours; then
+    printf '%s\n' "tl: стоит (~/.local/share/taskless/tl.mjs, ~/.local/bin/tl)"
+  else
+    printf '%s\n' "tl: не стоит"
+  fi
+}
+
+remove_tl() {
+  TL_SHARE="$HOME/.local/share/taskless/tl.mjs"
+  TL_BIN="$HOME/.local/bin/tl"
+  # Чужой ~/.local/bin/tl (без нашей метки) не снимаем.
+  TL_RM_BIN=0
+  if { [ -e "$TL_BIN" ] || [ -L "$TL_BIN" ]; } && tl_bin_ours; then
+    TL_RM_BIN=1
+  fi
+  if [ ! -e "$TL_SHARE" ] && [ ! -L "$TL_SHARE" ] && [ "$TL_RM_BIN" = 0 ]; then
+    return 0
+  fi
+  if [ "$DRY" = 1 ]; then
+    printf '%s\n' "tl: снял бы"
+    return 0
+  fi
+  rm -f "$TL_SHARE"
+  if [ "$TL_RM_BIN" = 1 ]; then
+    rm -f "$TL_BIN"
+  fi
+  printf '%s\n' "tl: снято"
+}
+
 do_install() {
   say_header
   if [ "$DRY" = 1 ]; then
@@ -3391,6 +3666,7 @@ do_install() {
     printf '\n'
     print_manuals
     print_missing
+    preview_tl
     report_memory
     return 0
   fi
@@ -3407,6 +3683,8 @@ do_install() {
   print_manuals
   print_missing
   save_meta "$connected"
+  write_api_url || printf '%s\n' "Адрес сервера для tl не записал в ~/.config/taskless/api-url."
+  install_tl
   report_memory
 }
 
@@ -3461,6 +3739,7 @@ do_status() {
       printf '%s: не найден\n' "$name"
     fi
   done
+  status_tl
 }
 
 do_uninstall() {
@@ -3480,6 +3759,7 @@ do_uninstall() {
       fi
     fi
   done
+  remove_tl
   if load_key; then
     if [ "$DRY" = 1 ]; then
       printf '%s\n' "Ключ: отозвал бы."

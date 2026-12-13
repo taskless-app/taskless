@@ -61,6 +61,9 @@ const ORIGINAL = "чужой сервер mcp\n";
 const CRLF_CONF = `${ORIGINAL}# >>> taskless:claude-code\r\nold=1\r\n# <<< taskless:claude-code\r\nuser1=keep\r\n`;
 const DEVICE = "тестовый-ноутбук";
 const TOKEN = "tldev_testtoken";
+const TL_CLIENT = "#!/usr/bin/env node\nprocess.stdout.write('tl-stub\\n');\n";
+const HTML_PAGE = "<!doctype html><html><head><title>taskless</title></head><body>spa</body></html>\n";
+const TL_REJECT = "tl: не поставлен — с сайта пришёл не tl.mjs";
 const CODE_LINE = "Код подключения: ABCD-EFGH";
 const BROWSER_LINE = "Открываю браузер: https://taskless.ru/connect?code=ABCD-EFGH";
 const BROWSER_HINT = "Если браузер не открылся, открой ссылку сам. Код живёт 10 минут.";
@@ -116,6 +119,15 @@ interface Stub {
   memoryImportStatus: number;
   memoryImportFailAt: number;
   memoryImportReasons: boolean;
+  /** Тело GET /tl.mjs. Пустая строка при 200 — пустой ответ. */
+  tlBody: string;
+  tlStatus: number;
+  /** Content-Type ответа /tl.mjs. На приёмку тела не влияет: HTML отвергается и с text/javascript. */
+  tlContentType: string;
+  /** Непустой Location: GET /tl.mjs отвечает 302, тело не отдаёт. */
+  tlRedirect: string;
+  /** 200, Content-Length 5000, несколько байт и FIN. Голый shebang node --check принимает. */
+  tlCut: boolean;
   close: () => Promise<void>;
 }
 
@@ -158,6 +170,11 @@ async function startStub(): Promise<Stub> {
     memoryImportStatus: 200,
     memoryImportFailAt: 0,
     memoryImportReasons: false,
+    tlBody: TL_CLIENT,
+    tlStatus: 200,
+    tlContentType: "text/javascript; charset=utf-8",
+    tlRedirect: "",
+    tlCut: false,
     close: async () => {},
   };
   const server = createServer((req, res) => {
@@ -173,6 +190,10 @@ async function startStub(): Promise<Stub> {
         auth: typeof req.headers.authorization === "string" ? req.headers.authorization : "",
         at: Date.now(),
       });
+      // TASKLESS_URL в тесте tl — база с хвостом /api. Запросы API идут на
+      // /api/oauth/…, а файл клиента — на корень /tl.mjs. В hits остаётся
+      // сырой путь, чтобы было видно, не скачали ли клиент из /api/tl.mjs.
+      const route = url.startsWith("/api/") ? url.slice(4) : url;
       const send = (status: number, payload: unknown, retryAfter?: string) => {
         const raw = JSON.stringify(payload);
         res.statusCode = status;
@@ -180,7 +201,7 @@ async function startStub(): Promise<Stub> {
         if (retryAfter) res.setHeader("retry-after", retryAfter);
         res.end(raw);
       };
-      if (url === "/oauth/device_authorization" && req.method === "POST") {
+      if (route === "/oauth/device_authorization" && req.method === "POST") {
         send(200, {
           device_code: "tldc_test",
           user_code: "ABCD-EFGH",
@@ -191,18 +212,18 @@ async function startStub(): Promise<Stub> {
         });
         return;
       }
-      if (url === "/oauth/token" && req.method === "POST") {
+      if (route === "/oauth/token" && req.method === "POST") {
         tokenCalls += 1;
         const next = stub.token(tokenCalls);
         send(next.status, next.body, next.retryAfter);
         return;
       }
-      if (url === "/auth/me" && req.method === "GET") {
+      if (route === "/auth/me" && req.method === "GET") {
         if (req.headers.authorization === `Bearer ${TOKEN}`) send(200, { ok: true });
         else send(401, { error: "unauthorized" });
         return;
       }
-      if (url === "/memory/personal/settings" && req.method === "GET") {
+      if (route === "/memory/personal/settings" && req.method === "GET") {
         if (stub.memorySettingsStatus === 0) {
           req.socket.destroy();
           return;
@@ -211,14 +232,14 @@ async function startStub(): Promise<Stub> {
         else send(stub.memorySettingsStatus, { error: "settings_unavailable", message: "Настройки памяти недоступны" });
         return;
       }
-      if (url === "/memory/personal/settings" && req.method === "PUT") {
+      if (route === "/memory/personal/settings" && req.method === "PUT") {
         if (stub.memorySettingsStatus === 200) {
           const enabled = Boolean(JSON.parse(body).enabled);
           send(200, { state: enabled ? "on" : "off", claims: [] });
         } else send(stub.memorySettingsStatus, { error: "settings_unavailable", message: "Не удалось сменить настройку" });
         return;
       }
-      if (url === "/memory/personal/import" && req.method === "POST") {
+      if (route === "/memory/personal/import" && req.method === "POST") {
         const importCall = hits.filter((hit) => hit.url === url && hit.method === "POST").length;
         const status = stub.memoryImportFailAt === importCall ? 429 : stub.memoryImportStatus;
         if (status !== 200) {
@@ -253,8 +274,39 @@ async function startStub(): Promise<Stub> {
         });
         return;
       }
-      if (url === "/oauth/revoke" && req.method === "POST") {
+      if (route === "/oauth/revoke" && req.method === "POST") {
         send(200, {});
+        return;
+      }
+      if (route === "/tl.mjs" && (req.method === "GET" || req.method === "HEAD")) {
+        if (stub.tlCut && req.method === "GET") {
+          res.writeHead(200, {
+            "content-type": stub.tlContentType,
+            "content-length": "5000",
+          });
+          res.write("#!/usr/");
+          const sock = res.socket;
+          if (sock) sock.end();
+          else res.destroy();
+          return;
+        }
+        if (stub.tlRedirect) {
+          res.statusCode = 302;
+          res.setHeader("location", stub.tlRedirect);
+          res.end();
+          return;
+        }
+        const status = stub.tlStatus;
+        const payload = status === 200 ? stub.tlBody : "";
+        res.statusCode = status;
+        res.setHeader("content-type", stub.tlContentType);
+        res.end(req.method === "HEAD" ? undefined : payload);
+        return;
+      }
+      if (route === "/index.html" && (req.method === "GET" || req.method === "HEAD")) {
+        res.statusCode = 200;
+        res.setHeader("content-type", "text/html; charset=utf-8");
+        res.end(req.method === "HEAD" ? undefined : HTML_PAGE);
         return;
       }
       send(404, { error: "not_found" });
@@ -2449,7 +2501,7 @@ describe("connect.sh: личная память", () => {
         expect(unavailable.stdout).not.toContain("Память на этом компьютере");
         expect(stub.hits.filter((hit) => hit.url === "/memory/personal/settings")).toHaveLength(7);
         expect(stub.hits.filter((hit) => hit.url === "/memory/personal/settings").every((hit) => hit.auth === `Bearer ${TOKEN}`)).toBe(true);
-        expect(stub.hits.filter((hit) => !["/memory/personal/settings", "/auth/me"].includes(hit.url))).toHaveLength(0);
+        expect(stub.hits.filter((hit) => !["/memory/personal/settings", "/auth/me", "/tl.mjs"].includes(hit.url))).toHaveLength(0);
         rmSync(home, { recursive: true, force: true });
         rmSync(emptyHome, { recursive: true, force: true });
         // Семь запусков подряд. На tests-packages (прогон 43921027962) python3
@@ -3061,7 +3113,7 @@ describe("connect.ps1", () => {
     // .NET повторяет GET четыре раза, если сервер разрушил сокет без ответа.
     expect(stub.hits.filter((hit) => hit.url === "/memory/personal/settings")).toHaveLength(10);
     expect(stub.hits.filter((hit) => hit.url === "/memory/personal/settings").every((hit) => hit.auth === `Bearer ${TOKEN}`)).toBe(true);
-    expect(stub.hits.filter((hit) => !["/memory/personal/settings", "/auth/me"].includes(hit.url))).toHaveLength(0);
+    expect(stub.hits.filter((hit) => !["/memory/personal/settings", "/auth/me", "/tl.mjs"].includes(hit.url))).toHaveLength(0);
     rmSync(home, { recursive: true, force: true });
     rmSync(emptyHome, { recursive: true, force: true });
   }, 120_000);
@@ -3630,4 +3682,449 @@ describe("connect.ps1", () => {
     expect(payload.files[0]?.items[0]?.statement).toBe(statement);
     rmSync(home, { recursive: true, force: true });
   }, 90_000);
+});
+
+function pathWithoutNode(): { path: string; dirs: string[] } {
+  const dirs: string[] = [];
+  const out = [FAKE_BIN];
+  for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
+    if (!dir || !existsSync(dir)) continue;
+    if (!existsSync(path.join(dir, "node"))) {
+      out.push(dir);
+      continue;
+    }
+    const shadow = mkdtempSync(path.join(tmpdir(), "connect-nodenone-"));
+    dirs.push(shadow);
+    for (const name of readdirSync(dir)) {
+      if (name === "node") continue;
+      try {
+        symlinkSync(path.join(dir, name), path.join(shadow, name));
+      } catch {
+        // каталог или битая ссылка — установщику не нужны
+      }
+    }
+    out.push(shadow);
+  }
+  return { path: out.join(path.delimiter), dirs };
+}
+
+describe("connect.sh: tl в PATH", () => {
+  const tlShare = (home: string) => path.join(home, ".local", "share", "taskless", "tl.mjs");
+  const tlBin = (home: string) => path.join(home, ".local", "bin", "tl");
+  const apiUrl = (home: string) => path.join(home, ".config", "taskless", "api-url");
+  const envFor = (stub: Stub, runtime = "node") => ({
+    TASKLESS_URL: `${stub.url}/api/`,
+    TASKLESS_DEVICE_NAME: DEVICE,
+    TASKLESS_BROWSER: "true",
+    TASKLESS_CONNECT_STUB: "1",
+    TASKLESS_STUB_AGENTS: "claude-code",
+    TASKLESS_RUNTIME: runtime,
+  });
+
+  it("фейковый TASKLESS_URL кладёт tl, status показывает, uninstall снимает", async () => {
+    const stub = await startStub();
+    const home = mkdtempSync(path.join(tmpdir(), "connect-tl-"));
+    plant(home);
+    const env = envFor(stub);
+
+    const before = await run(home, ["--status"], env);
+    expect(before.code, before.stdout + before.stderr).toBe(0);
+    expect(before.stdout).toContain("tl: не стоит");
+    expect(stub.hits.some((hit) => hit.url === "/tl.mjs")).toBe(false);
+
+    const dry = await run(home, ["--dry-run"], env);
+    expect(dry.code, dry.stdout + dry.stderr).toBe(0);
+    expect(dry.stdout).toContain("tl: поставил бы в ~/.local/bin/tl");
+    expect(existsSync(tlBin(home))).toBe(false);
+    expect(stub.hits.some((hit) => hit.url === "/tl.mjs")).toBe(false);
+
+    const first = await run(home, [], env);
+    const out = first.stdout + first.stderr;
+    expect(first.code, out).toBe(0);
+    expect(first.stdout).toContain("tl: стоит в ~/.local/bin/tl");
+    expect(first.stdout).toContain('export PATH="$HOME/.local/bin:$PATH"');
+    expect(readFileSync(tlShare(home), "utf8")).toBe(TL_CLIENT);
+    expect(statSync(tlBin(home)).mode & 0o111).not.toBe(0);
+    expect(readFileSync(apiUrl(home), "utf8")).toBe(`${stub.url}/api\n`);
+    expect(stub.hits.some((hit) => hit.method === "GET" && hit.url === "/tl.mjs")).toBe(true);
+    expect(stub.hits.some((hit) => hit.url === "/api/tl.mjs")).toBe(false);
+    const launched = spawnSync(tlBin(home), [], { encoding: "utf8" });
+    expect(launched.status, launched.stderr).toBe(0);
+    expect(launched.stdout).toBe("tl-stub\n");
+
+    const status = await run(home, ["--status"], env);
+    expect(status.code, status.stdout + status.stderr).toBe(0);
+    expect(status.stdout).toContain("tl: стоит (~/.local/share/taskless/tl.mjs, ~/.local/bin/tl)");
+
+    const onPath = await run(home, [], { ...env, PATH: `${path.join(home, ".local", "bin")}${path.delimiter}${TEST_PATH}` });
+    expect(onPath.code, onPath.stdout + onPath.stderr).toBe(0);
+    expect(onPath.stdout).toContain("tl: стоит в ~/.local/bin/tl");
+    expect(onPath.stdout).not.toContain("нет в PATH");
+
+    stub.tlBody = "#!/usr/bin/env node\nprocess.stdout.write('tl-next\\n');\n";
+    const again = await run(home, [], env);
+    expect(again.code, again.stdout + again.stderr).toBe(0);
+    expect(readFileSync(tlShare(home), "utf8")).toBe(stub.tlBody);
+
+    const shown = await run(home, ["--uninstall", "--dry-run"], env);
+    expect(shown.code, shown.stdout + shown.stderr).toBe(0);
+    expect(shown.stdout).toContain("tl: снял бы");
+    expect(existsSync(tlBin(home))).toBe(true);
+
+    const gone = await run(home, ["--uninstall"], env);
+    expect(gone.code, gone.stdout + gone.stderr).toBe(0);
+    expect(gone.stdout).toContain("tl: снято");
+    expect(existsSync(tlBin(home))).toBe(false);
+    expect(existsSync(tlShare(home))).toBe(false);
+    const after = await run(home, ["--status"], env);
+    expect(after.stdout).toContain("tl: не стоит");
+    rmSync(home, { recursive: true, force: true });
+  }, 40_000);
+
+  it("нет node — tl не ставится, отчёт говорит почему", async () => {
+    const stub = await startStub();
+    const home = mkdtempSync(path.join(tmpdir(), "connect-tl-nonode-"));
+    plant(home);
+    const hidden = pathWithoutNode();
+    try {
+      const res = await run(home, [], { ...envFor(stub, "python3"), PATH: hidden.path });
+      const out = res.stdout + res.stderr;
+      expect(res.code, out).toBe(0);
+      expect(res.stdout).toContain("Подключены:");
+      expect(res.stdout).toContain("tl не поставил: нет node");
+      expect(existsSync(tlBin(home))).toBe(false);
+      expect(existsSync(tlShare(home))).toBe(false);
+      expect(stub.hits.some((hit) => hit.url === "/tl.mjs")).toBe(false);
+    } finally {
+      for (const dir of hidden.dirs) rmSync(dir, { recursive: true, force: true });
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("чужой ~/.local/bin/tl не перезаписывается и не снимается", async () => {
+    const stub = await startStub();
+    const home = mkdtempSync(path.join(tmpdir(), "connect-tl-foreign-"));
+    plant(home);
+    const foreign = "#!/bin/sh\necho foreign-tl\n";
+    mkdirSync(path.dirname(tlBin(home)), { recursive: true });
+    writeFileSync(tlBin(home), foreign, { mode: 0o755 });
+
+    const dry = await run(home, ["--dry-run"], envFor(stub));
+    expect(dry.code, dry.stdout + dry.stderr).toBe(0);
+    expect(dry.stdout).toContain("tl не поставил бы: ~/.local/bin/tl уже занят другой программой");
+
+    const res = await run(home, [], envFor(stub));
+    expect(res.code, res.stdout + res.stderr).toBe(0);
+    expect(res.stdout).toContain("tl не поставил: ~/.local/bin/tl уже занят другой программой");
+    expect(readFileSync(tlBin(home), "utf8")).toBe(foreign);
+    expect(existsSync(tlShare(home))).toBe(false);
+    expect(stub.hits.some((hit) => hit.url === "/tl.mjs")).toBe(false);
+
+    mkdirSync(path.dirname(tlShare(home)), { recursive: true });
+    writeFileSync(tlShare(home), TL_CLIENT);
+    const status = await run(home, ["--status"], envFor(stub));
+    expect(status.stdout).toContain("tl: не стоит");
+
+    const gone = await run(home, ["--uninstall"], envFor(stub));
+    expect(gone.code, gone.stdout + gone.stderr).toBe(0);
+    expect(existsSync(tlShare(home))).toBe(false);
+    expect(readFileSync(tlBin(home), "utf8")).toBe(foreign);
+    rmSync(home, { recursive: true, force: true });
+  }, 40_000);
+
+  it("~/.local не каталог — установщик не падает, tl не ставится", async () => {
+    const stub = await startStub();
+    const home = mkdtempSync(path.join(tmpdir(), "connect-tl-nolocal-"));
+    plant(home);
+    // Файл вместо каталога: mkdir -p падает и под root (права в CI не помогли бы).
+    writeFileSync(path.join(home, ".local"), "not a directory");
+    const res = await run(home, [], envFor(stub));
+    const out = res.stdout + res.stderr;
+    expect(res.code, out).toBe(0);
+    expect(res.stdout).toContain("Подключены:");
+    expect(res.stdout).toContain("tl не поставил: не записал в ~/.local");
+    expect(res.stdout).not.toContain("tl: стоит");
+    rmSync(home, { recursive: true, force: true });
+  }, 40_000);
+
+  it("чужой api-url не затирается, ошибка скачивания и пустое тело не ставят tl", async () => {
+    const stub = await startStub();
+    const home = mkdtempSync(path.join(tmpdir(), "connect-tl-keep-"));
+    plant(home);
+    const kept = "https://keep.example/api\nчужая вторая строка\n";
+    mkdirSync(path.dirname(apiUrl(home)), { recursive: true });
+    writeFileSync(apiUrl(home), kept);
+    stub.tlStatus = 500;
+    const failed = await run(home, [], envFor(stub));
+    const failedOut = failed.stdout + failed.stderr;
+    expect(failed.code, failedOut).toBe(0);
+    expect(failed.stdout).toContain("tl не поставил");
+    expect(failed.stdout).toContain("/tl.mjs");
+    expect(existsSync(tlBin(home))).toBe(false);
+    expect(readFileSync(apiUrl(home), "utf8")).toBe(kept);
+
+    stub.tlStatus = 200;
+    stub.tlBody = "";
+    const empty = await run(home, [], envFor(stub));
+    expect(empty.code, empty.stdout + empty.stderr).toBe(0);
+    expect(empty.stdout).toContain("tl не поставил");
+    expect(existsSync(tlShare(home))).toBe(false);
+
+    mkdirSync(path.dirname(tlShare(home)), { recursive: true });
+    writeFileSync(tlShare(home), "half");
+    const partial = await run(home, ["--status"], envFor(stub));
+    expect(partial.stdout).toContain("tl: не стоит");
+    const removed = await run(home, ["--uninstall"], envFor(stub));
+    expect(removed.code, removed.stdout + removed.stderr).toBe(0);
+    expect(existsSync(tlShare(home))).toBe(false);
+    expect(readFileSync(apiUrl(home), "utf8")).toBe(kept);
+    rmSync(home, { recursive: true, force: true });
+  }, 30_000);
+
+  it("HTML 200 и редирект на HTML не ставят tl", async () => {
+    const stub = await startStub();
+    const home = mkdtempSync(path.join(tmpdir(), "connect-tl-html-"));
+    plant(home);
+    const cases: Array<{ name: string; runtime: string; contentType: string; body: string; redirect: string }> = [
+      { name: "text/html", runtime: "node", contentType: "text/html; charset=utf-8", body: HTML_PAGE, redirect: "" },
+      { name: "text/javascript", runtime: "node", contentType: "text/javascript; charset=utf-8", body: HTML_PAGE, redirect: "" },
+      { name: "BOM и пробел", runtime: "node", contentType: "text/html; charset=utf-8", body: `\uFEFF\n${HTML_PAGE}`, redirect: "" },
+      { name: "302", runtime: "node", contentType: "text/javascript; charset=utf-8", body: TL_CLIENT, redirect: "/index.html" },
+      { name: "python text/html", runtime: "python3", contentType: "text/html; charset=utf-8", body: HTML_PAGE, redirect: "" },
+      { name: "python 302", runtime: "python3", contentType: "text/html; charset=utf-8", body: TL_CLIENT, redirect: "/index.html" },
+    ];
+    try {
+      for (const item of cases) {
+        stub.tlStatus = 200;
+        stub.tlContentType = item.contentType;
+        stub.tlBody = item.body;
+        stub.tlRedirect = item.redirect;
+        const res = await run(home, [], envFor(stub, item.runtime));
+        const out = res.stdout + res.stderr;
+        expect(res.code, `${item.name}\n${out}`).toBe(0);
+        expect(out, item.name).toContain("Подключены:");
+        expect(out, item.name).toContain(TL_REJECT);
+        expect(out, item.name).not.toContain("tl: стоит в");
+        expect(existsSync(tlBin(home)), item.name).toBe(false);
+        expect(existsSync(tlShare(home)), item.name).toBe(false);
+      }
+      stub.tlRedirect = "";
+      stub.tlContentType = "text/javascript; charset=utf-8";
+      stub.tlBody = TL_CLIENT;
+      const ok = await run(home, [], envFor(stub));
+      expect(ok.code, ok.stdout + ok.stderr).toBe(0);
+      expect(ok.stdout).toContain("tl: стоит в ~/.local/bin/tl");
+      expect(readFileSync(tlShare(home), "utf8")).toBe(TL_CLIENT);
+      stub.tlBody = HTML_PAGE;
+      stub.tlContentType = "text/html; charset=utf-8";
+      const kept = await run(home, [], envFor(stub));
+      const keptOut = kept.stdout + kept.stderr;
+      expect(kept.code, keptOut).toBe(0);
+      expect(keptOut).toContain(TL_REJECT);
+      expect(readFileSync(tlShare(home), "utf8")).toBe(TL_CLIENT);
+      expect(existsSync(tlBin(home))).toBe(true);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it("python3 скачивает тот же tl.mjs", async () => {
+    const stub = await startStub();
+    const home = mkdtempSync(path.join(tmpdir(), "connect-tl-py-"));
+    plant(home);
+    const res = await run(home, [], envFor(stub, "python3"));
+    expect(res.code, res.stdout + res.stderr).toBe(0);
+    expect(readFileSync(tlShare(home), "utf8")).toBe(TL_CLIENT);
+    expect(existsSync(tlBin(home))).toBe(true);
+    const gone = await run(home, ["--uninstall"], envFor(stub, "python3"));
+    expect(gone.code, gone.stdout + gone.stderr).toBe(0);
+    expect(existsSync(tlBin(home))).toBe(false);
+    rmSync(home, { recursive: true, force: true });
+  }, 90_000);
+
+  it("обрезанный shebang, не-JS и короткий Content-Length не ставят tl", async () => {
+    const stub = await startStub();
+    const home = mkdtempSync(path.join(tmpdir(), "connect-tl-cut-"));
+    plant(home);
+    const bad: Array<{ name: string; runtime: string; body: string }> = [
+      { name: "обрезок shebang", runtime: "node", body: "#!/usr/bin/env node\nconst x =\n" },
+      { name: "json", runtime: "node", body: "{\"error\":\"not tl\"}\n" },
+      { name: "bad gateway", runtime: "node", body: "Bad Gateway\n" },
+      { name: "python обрезок", runtime: "python3", body: "#!/usr/bin/env node\nconst x =\n" },
+    ];
+    try {
+      for (const item of bad) {
+        stub.tlCut = false;
+        stub.tlStatus = 200;
+        stub.tlContentType = "text/javascript; charset=utf-8";
+        stub.tlBody = item.body;
+        stub.tlRedirect = "";
+        const res = await run(home, [], envFor(stub, item.runtime));
+        const out = res.stdout + res.stderr;
+        expect(res.code, `${item.name}\n${out}`).toBe(0);
+        expect(out, item.name).toContain(TL_REJECT);
+        expect(out, item.name).not.toContain("tl: стоит в");
+        expect(existsSync(tlBin(home)), item.name).toBe(false);
+        expect(existsSync(tlShare(home)), item.name).toBe(false);
+      }
+      stub.tlCut = true;
+      const cut = await run(home, [], envFor(stub, "node"));
+      const cutOut = cut.stdout + cut.stderr;
+      expect(cut.code, cutOut).toBe(0);
+      expect(cutOut).toContain("обрыв");
+      expect(cutOut).not.toContain("tl: стоит в");
+      expect(existsSync(tlShare(home))).toBe(false);
+      const pyCut = await run(home, [], envFor(stub, "python3"));
+      const pyOut = pyCut.stdout + pyCut.stderr;
+      expect(pyCut.code, pyOut).toBe(0);
+      expect(pyOut).toContain("tl не поставил");
+      expect(pyOut).not.toContain("tl: стоит в");
+      expect(existsSync(tlShare(home))).toBe(false);
+
+      stub.tlCut = false;
+      stub.tlBody = TL_CLIENT;
+      const ok = await run(home, [], envFor(stub));
+      expect(ok.code, ok.stdout + ok.stderr).toBe(0);
+      expect(readFileSync(tlShare(home), "utf8")).toBe(TL_CLIENT);
+      stub.tlBody = "#!/usr/bin/env node\nconst x =\n";
+      const kept = await run(home, [], envFor(stub));
+      expect(kept.stdout + kept.stderr).toContain(TL_REJECT);
+      expect(readFileSync(tlShare(home), "utf8")).toBe(TL_CLIENT);
+      stub.tlCut = true;
+      const keptCut = await run(home, [], envFor(stub));
+      expect(keptCut.stdout + keptCut.stderr).toContain("обрыв");
+      expect(readFileSync(tlShare(home), "utf8")).toBe(TL_CLIENT);
+      expect(existsSync(tlBin(home))).toBe(true);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, 120_000);
+});
+
+// Образ pwsh без node. Заглушка на --check зовёт настоящий бинарь, который
+// обёртка CI монтирует в /opt/host-node (TASKLESS_HOST_NODE). Локальный pwsh
+// эту заглушку не подставляет: в PATH уже есть node.
+function writeTlNodeStub(dir: string): Record<string, string> {
+  const lines = [
+    "#!/bin/sh",
+    'if [ "$1" = "--check" ]; then',
+    '  if [ ! -x /opt/host-node ]; then',
+    "    printf '%s\\n' \"нет /opt/host-node\" >&2",
+    "    exit 1",
+    "  fi",
+    '  exec /opt/host-node --check "$2"',
+    "fi",
+    "exit 0",
+    "",
+  ];
+  const file = path.join(dir, "node");
+  writeFileSync(file, lines.join("\n"));
+  chmodSync(file, 0o755);
+  return {
+    TASKLESS_TL_NODE_STUB: dir,
+    TASKLESS_HOST_NODE: process.execPath,
+  };
+}
+
+// Отдельное имя describe: шаг CI считает строки «connect.ps1 > pwsh:».
+describe("connect.ps1", () => {
+  it.skipIf(!hasPwsh)("pwsh: фейковый TASKLESS_URL кладёт tl.cmd, uninstall снимает", async () => {
+    const stub = await startStub();
+    const home = mkdtempSync(path.join(tmpdir(), "connect-tl-ps-"));
+    const nodeDir = mkdtempSync(path.join(tmpdir(), "connect-tl-node-"));
+    plant(home);
+    const env = {
+      TASKLESS_URL: `${stub.url}/api/`,
+      TASKLESS_DEVICE_NAME: DEVICE,
+      TASKLESS_BROWSER: "true",
+      TASKLESS_CONNECT_STUB: "1",
+      TASKLESS_STUB_AGENTS: "claude-code",
+      ...writeTlNodeStub(nodeDir),
+    };
+    const share = path.join(home, ".local", "share", "taskless", "tl.mjs");
+    const cmd = path.join(home, ".local", "bin", "tl.cmd");
+    const first = await runPs1(home, [], env);
+    const out = first.stdout + first.stderr;
+    expect(first.code, out).toBe(0);
+    expect(first.stdout).toContain("tl: стоит в ~/.local/bin/tl.cmd");
+    expect(first.stdout).toContain("$env:USERPROFILE\\.local\\bin");
+    expect(readFileSync(share, "utf8")).toBe(TL_CLIENT);
+    expect(readFileSync(cmd, "utf8")).toContain('node "%~dp0..\\share\\taskless\\tl.mjs" %*');
+    expect(readFileSync(path.join(home, ".config", "taskless", "api-url"), "utf8")).toBe(`${stub.url}/api\n`);
+    const status = await runPs1(home, ["--status"], env);
+    expect(status.stdout).toContain("tl: стоит (~/.local/share/taskless/tl.mjs, ~/.local/bin/tl.cmd)");
+    const gone = await runPs1(home, ["--uninstall"], env);
+    expect(gone.code, gone.stdout + gone.stderr).toBe(0);
+    expect(existsSync(cmd)).toBe(false);
+    expect(existsSync(share)).toBe(false);
+    rmSync(home, { recursive: true, force: true });
+    rmSync(nodeDir, { recursive: true, force: true });
+  }, 60_000);
+
+  it.skipIf(!hasPwsh)("pwsh: HTML 200 и редирект на HTML не ставят tl", async () => {
+    const stub = await startStub();
+    const home = mkdtempSync(path.join(tmpdir(), "connect-tl-ps-html-"));
+    const nodeDir = mkdtempSync(path.join(tmpdir(), "connect-tl-node-html-"));
+    plant(home);
+    const env = {
+      TASKLESS_URL: `${stub.url}/api/`,
+      TASKLESS_DEVICE_NAME: DEVICE,
+      TASKLESS_BROWSER: "true",
+      TASKLESS_CONNECT_STUB: "1",
+      TASKLESS_STUB_AGENTS: "claude-code",
+      ...writeTlNodeStub(nodeDir),
+    };
+    const share = path.join(home, ".local", "share", "taskless", "tl.mjs");
+    const cmd = path.join(home, ".local", "bin", "tl.cmd");
+    const cases: Array<{ name: string; contentType: string; body: string; redirect: string }> = [
+      { name: "text/html", contentType: "text/html; charset=utf-8", body: HTML_PAGE, redirect: "" },
+      { name: "text/javascript", contentType: "text/javascript; charset=utf-8", body: HTML_PAGE, redirect: "" },
+      { name: "302", contentType: "text/html; charset=utf-8", body: TL_CLIENT, redirect: "/index.html" },
+      { name: "обрезок shebang", contentType: "text/javascript; charset=utf-8", body: "#!/usr/bin/env node\nconst x =\n", redirect: "" },
+      { name: "json", contentType: "text/javascript; charset=utf-8", body: "{\"error\":\"not tl\"}\n", redirect: "" },
+      { name: "bad gateway", contentType: "text/plain", body: "Bad Gateway\n", redirect: "" },
+    ];
+    try {
+      for (const item of cases) {
+        stub.tlStatus = 200;
+        stub.tlContentType = item.contentType;
+        stub.tlBody = item.body;
+        stub.tlRedirect = item.redirect;
+        const res = await runPs1(home, [], env);
+        const out = res.stdout + res.stderr;
+        expect(res.code, `${item.name}\n${out}`).toBe(0);
+        expect(out, item.name).toContain("Подключены:");
+        expect(out, item.name).toContain(TL_REJECT);
+        expect(out, item.name).not.toContain("tl: стоит в");
+        expect(existsSync(cmd), item.name).toBe(false);
+        expect(existsSync(share), item.name).toBe(false);
+      }
+      stub.tlCut = true;
+      stub.tlRedirect = "";
+      stub.tlBody = "#!/usr/";
+      const cut = await runPs1(home, [], env);
+      const cutOut = cut.stdout + cut.stderr;
+      expect(cut.code, cutOut).toBe(0);
+      expect(cutOut).not.toContain("tl: стоит в");
+      expect(existsSync(share)).toBe(false);
+      expect(existsSync(cmd)).toBe(false);
+      stub.tlCut = false;
+      stub.tlBody = TL_CLIENT;
+      stub.tlContentType = "text/javascript; charset=utf-8";
+      const ok = await runPs1(home, [], env);
+      expect(ok.code, ok.stdout + ok.stderr).toBe(0);
+      expect(readFileSync(share, "utf8")).toBe(TL_CLIENT);
+      stub.tlBody = "#!/usr/bin/env node\nconst x =\n";
+      const kept = await runPs1(home, [], env);
+      expect(kept.stdout + kept.stderr).toContain(TL_REJECT);
+      expect(readFileSync(share, "utf8")).toBe(TL_CLIENT);
+      stub.tlCut = true;
+      const keptCut = await runPs1(home, [], env);
+      expect(keptCut.stdout + keptCut.stderr).not.toContain("tl: стоит в ~/.local/bin/tl.cmd");
+      expect(readFileSync(share, "utf8")).toBe(TL_CLIENT);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      rmSync(nodeDir, { recursive: true, force: true });
+    }
+  }, 180_000);
 });

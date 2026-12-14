@@ -185,6 +185,16 @@ describe("skills набора", () => {
     }
   });
 
+  // TASWM-684: оценка подзадачи — время роя, а не человека. Без этого агенты
+  // ставят часы разработчика: медиана оценки 4 ч против медианы факта 1,1 ч.
+  it("taskless-shape: оценка — время роя, 3 ч и больше — дробить", () => {
+    const text = readFileSync(path.join(root, "skills", "taskless-shape", "SKILL.md"), "utf8");
+    expect(text).toContain("время роя");
+    expect(text).toContain("включая ревью и CI");
+    expect(text).toContain("а не время человека");
+    expect(text).toContain("3 ч и больше — дробить");
+  });
+
   it("README содержит фразу, которой начинается каждый skill", () => {
     expect(readFileSync(path.join(root, "README.md"), "utf8")).toContain(PROJECT_RULES_FIRST);
   });

@@ -22,7 +22,7 @@ import { dirname, join } from "node:path";
 
 // Версия зашита: файла плагина рядом может не быть. Тест сверяет её с
 // .claude-plugin/plugin.json.
-const VERSION = "0.3.0";
+const VERSION = "0.3.1";
 const DEFAULT_API = "https://taskless.ru/api";
 const USAGE = "использование: tl tools | tl schema <тул> | tl call <тул> <json|-> [--text] | tl login [--url <база>] [--force] | tl --help";
 // Справка короче 30 строк: агент читает её в контекст.
@@ -30,7 +30,7 @@ const HELP = `tl — Taskless из скрипта, рядом с jq, gh и git
 
   tl tools                         имена тулов, по одному в строке
   tl schema <тул>                  аргументы одного тула
-  tl call <тул> <json|-> [--text]  вызов; без --text — data, одна строка JSON
+  tl call <тул> <json|-> [--text]  вызов; без --text — JSON без ключа display
   tl login [--url <база>] [--force]  ключ устройства, если его ещё нет
 
 цикл по слагам:
@@ -169,14 +169,20 @@ function textFromContent(content) {
   return lines.join("\n");
 }
 
-// data из structuredContent. Нет ключа — весь объект (так живой сервер
-// раскладывает объект data россыпью, рядом с display). Нет объекта — текст.
+// Скрипту — данные, не текст для модели. Ключ data (старая форма и не-объект,
+// в том числе null) печатаем как есть. Нет ключа — живой сервер разложил объект
+// рядом с display (toolResultToCallResult). Ключ display в строку не кладём.
+// Нет объекта — текст content.
 function selectOutput(result, textMode) {
   if (textMode) return textFromContent(result.content);
   const structured = result.structuredContent;
   if (structured && typeof structured === "object" && !Array.isArray(structured)) {
     if (Object.prototype.hasOwnProperty.call(structured, "data")) return JSON.stringify(structured.data);
-    return JSON.stringify(structured);
+    const data = {};
+    for (const key of Object.keys(structured)) {
+      if (key !== "display") data[key] = structured[key];
+    }
+    return JSON.stringify(data);
   }
   return textFromContent(result.content);
 }

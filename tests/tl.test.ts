@@ -190,14 +190,14 @@ describe("tl call", () => {
     expect(match?.[1]).toBe(pluginVersion());
   });
 
-  it("версия плагина 0.3.0 в манифестах и VERSION", () => {
+  it("версия плагина 0.3.1 в манифестах и VERSION", () => {
     const versionOf = (rel: string) =>
       (JSON.parse(readFileSync(path.join(root, rel), "utf8")) as { version: string }).version;
-    expect(pluginVersion()).toBe("0.3.0");
-    expect(versionOf("plugin.json")).toBe("0.3.0");
-    expect(versionOf("package.json")).toBe("0.3.0");
+    expect(pluginVersion()).toBe("0.3.1");
+    expect(versionOf("plugin.json")).toBe("0.3.1");
+    expect(versionOf("package.json")).toBe("0.3.1");
     const src = readFileSync(tlPath, "utf8");
-    expect(src).toMatch(/^const VERSION = "0\.3\.0";$/m);
+    expect(src).toMatch(/^const VERSION = "0\.3\.1";$/m);
   });
 
   it("bin/tl.cmd зовёт tl.mjs плагина", () => {
@@ -219,14 +219,88 @@ describe("tl call", () => {
     expect(hit.headers["x-workspace-id"]).toBe("w1");
   });
 
-  it("нет ключа data — печатает весь structuredContent одной строкой", async () => {
-    const structured = { display: DISPLAY, task: { id: "X-1" } };
+  it("нет ключа data — печатает structuredContent без display", async () => {
+    const structured = { display: DISPLAY, task: { slug: "X-1" } };
     const server = await fakeServer((res) => jsonOk(res, { content: [{ type: "text", text: DISPLAY }], structuredContent: structured }));
     const home = makeHome({ apiUrl: server.url });
     const out = await runTl(["call", "get_task", '{"id":"X-1"}'], home);
     expect(out.status, out.stderr).toBe(0);
-    expect(out.stdout.trim()).not.toContain("\n");
-    expect(JSON.parse(out.stdout)).toEqual(structured);
+    expect(out.stdout).toBe('{"task":{"slug":"X-1"}}\n');
+    expect(JSON.parse(out.stdout)).toEqual({ task: { slug: "X-1" } });
+    expect(Object.hasOwn(JSON.parse(out.stdout) as object, "display")).toBe(false);
+    expect(out.stdout).not.toContain(DISPLAY);
+  });
+
+  it("только display — пустой объект, не текст для модели", async () => {
+    const server = await fakeServer((res) => jsonOk(res, {
+      content: [{ type: "text", text: DISPLAY }],
+      structuredContent: { display: DISPLAY },
+    }));
+    const home = makeHome({ apiUrl: server.url });
+    const out = await runTl(["call", "get_task", "{}"], home);
+    expect(out.status, out.stderr).toBe(0);
+    expect(out.stdout).toBe("{}\n");
+  });
+
+  it("нет ключей data и display — объект печатается как есть", async () => {
+    const structured = { tasks: [{ slug: "X-1" }] };
+    const server = await fakeServer((res) => jsonOk(res, { structuredContent: structured }));
+    const home = makeHome({ apiUrl: server.url });
+    const out = await runTl(["call", "list_tasks", "{}"], home);
+    expect(out.status, out.stderr).toBe(0);
+    expect(out.stdout).toBe(`${JSON.stringify(structured)}\n`);
+  });
+
+  it("ключ data важнее соседних полей, вложенный display внутри data остаётся", async () => {
+    const data = { id: "X-1", display: "поле данных" };
+    const server = await fakeServer((res) => jsonOk(res, {
+      structuredContent: { display: DISPLAY, data, task: { slug: "не-это" } },
+    }));
+    const home = makeHome({ apiUrl: server.url });
+    const out = await runTl(["call", "get_task", "{}"], home);
+    expect(out.status, out.stderr).toBe(0);
+    expect(JSON.parse(out.stdout)).toEqual(data);
+  });
+
+  it("раскладка list_tasks и create_task: jq-пути справки, без display", async () => {
+    const list = {
+      display: DISPLAY,
+      tasks: [{ slug: "X-1" }],
+      total: 1,
+      hasMore: false,
+      nextCursor: null,
+      applied: {},
+    };
+    const created = { display: DISPLAY, task: { slug: "X-1" }, attachedDocuments: [] };
+    const listServer = await fakeServer((res) => jsonOk(res, { structuredContent: list }));
+    const listed = await runTl(["call", "list_tasks", '{"workspaceId":"w"}'], makeHome({ apiUrl: listServer.url }));
+    expect(listed.status, listed.stderr).toBe(0);
+    const listedJson = JSON.parse(listed.stdout) as { tasks: Array<{ slug: string }> };
+    expect(listedJson.tasks.map((task) => task.slug)).toEqual(["X-1"]);
+    expect(Object.hasOwn(listedJson, "display")).toBe(false);
+    expect(listed.stdout).not.toContain(DISPLAY);
+
+    const createServer = await fakeServer((res) => jsonOk(res, { structuredContent: created }));
+    const made = await runTl(
+      ["call", "create_task", '{"title":"…","workspaceId":"w"}'],
+      makeHome({ apiUrl: createServer.url }),
+    );
+    expect(made.status, made.stderr).toBe(0);
+    expect((JSON.parse(made.stdout) as { task: { slug: string } }).task.slug).toBe("X-1");
+    expect(Object.hasOwn(JSON.parse(made.stdout) as object, "display")).toBe(false);
+    expect(made.stdout).not.toContain(DISPLAY);
+  });
+
+  it("--text на форме без ключа data печатает текст для модели", async () => {
+    const server = await fakeServer((res) => jsonOk(res, {
+      content: [{ type: "text", text: DISPLAY }, { type: "text", text: "вторая строка" }],
+      structuredContent: { display: DISPLAY, task: { slug: "X-1" } },
+    }));
+    const home = makeHome({ apiUrl: server.url });
+    const out = await runTl(["call", "--text", "get_task", '{"id":"X-1"}'], home);
+    expect(out.status, out.stderr).toBe(0);
+    expect(out.stdout).toBe("видимый текст\nвторая строка\n");
+    expect(out.stdout).not.toContain("X-1");
   });
 
   it("data: null — строка null, не весь structuredContent", async () => {
@@ -1254,7 +1328,7 @@ describe("tl login", () => {
       client_id: "taskless-device",
       device_name: "тестовый-ноутбук",
       agents: [],
-      client_version: "0.3.0",
+      client_version: pluginVersion(),
       platform: process.platform === "darwin" ? "macos" : "linux",
       os_version: "6.8.0",
     });

@@ -161,6 +161,10 @@ describe("skills набора", () => {
     expect(text).toContain("тем же адресом");
     expect(text).toContain("новый `swarm_watch`");
     expect(text).toContain("Позови `swarm_watch` и взведи Monitor на `wsUrl`");
+    // TASWM-728: правила моделей живут в гайде, скилл только отсылает.
+    expect(text).toContain("get_swarm_guide");
+    expect(text).toContain('section: "models"');
+    expect(text).not.toContain("deepseek-v4.1-flash");
   });
 
   it("taskless-build: карта состояний одной строкой, перед красным тестом", () => {

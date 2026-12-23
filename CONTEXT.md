@@ -11,6 +11,6 @@ Kit skills:
 - taskless-debug — bug or failing test: root cause before fix.
 - taskless-ship — PR linked to the task, required checks, closing after merge.
 - taskless-writing — Russian text for people without officialese.
-If `publish_artifact` is in your tool list, publish HTML, mockup, report, diagram, table or PDF for a person and give the link; never commit it, off disk, no `file://`.
+If `publish_artifact` is in your tool list (deferred counts), publish HTML, mockup, report, diagram, table or PDF for a person and give the link, even if asked to open it; never commit it, off disk, no `file://`.
 No Taskless tools (get_task_context, save_spec) in your list — MCP not connected: /mcp, server taskless, log in.
 Three or more Taskless calls in a row where the next needs an id from the previous, a fan-out over a task list, or a report across many tasks: one Bash script with tl call <tool> '<json>', jq, gh, git; print only the result. Args tl schema <tool>. Help tl --help. No key tl login. A single call stays on MCP.

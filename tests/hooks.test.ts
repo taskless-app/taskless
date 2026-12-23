@@ -326,11 +326,12 @@ describe("session-start.sh", () => {
   });
 
   // MCP-159: строка про tl. Потолок — длина вывода хука, не текст свода.
-  it("без ключа — прежний короткий свод, не длиннее 1810 символов", () => {
+  // MCP-165: +40 на «(deferred counts)» и «even if asked to open it» в строке про артефакты.
+  it("без ключа — прежний короткий свод, не длиннее 1850 символов", () => {
     const res = start(home());
     expect(res.status).toBe(0);
     expect(res.stderr).toBe("");
-    expect(res.stdout.length).toBeLessThanOrEqual(1810);
+    expect(res.stdout.length).toBeLessThanOrEqual(1850);
     expect(res.stdout).toContain("Project rules override this kit");
   });
 

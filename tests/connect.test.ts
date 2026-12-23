@@ -415,6 +415,20 @@ function runPs1(
   extra: Record<string, string | undefined>,
   scriptblock = false,
 ): Promise<{ code: number; stdout: string; stderr: string }> {
+  // pwsh 7.4 в docker CI иногда умирает SIGSEGV (код 139) до первого вывода.
+  // Тот же dry-run на main и локально зелёный. Один повтор; второй 139 остаётся красным.
+  return runPs1Once(home, args, extra, scriptblock).then((res) => {
+    if (res.code !== 139 || res.stdout !== "" || res.stderr !== "") return res;
+    return runPs1Once(home, args, extra, scriptblock);
+  });
+}
+
+function runPs1Once(
+  home: string,
+  args: string[],
+  extra: Record<string, string | undefined>,
+  scriptblock = false,
+): Promise<{ code: number; stdout: string; stderr: string }> {
   const env: NodeJS.ProcessEnv = {
     PATH: extra.PATH ?? TEST_PATH,
     HOME: home,

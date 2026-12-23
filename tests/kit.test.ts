@@ -214,6 +214,9 @@ describe("skills набора", () => {
     expect(end).toBeGreaterThan(start);
     const block = skill.slice(start, end);
     expect(block).toContain("если в списке тулов есть `publish_artifact`");
+    // MCP-165: отложенный тул (в списке только имя) считается, «открой макет» — это ссылка.
+    expect(block).toContain("Отложенный тул");
+    expect(block).toContain("«открой»");
     expect(block).toContain("в отчёт");
     expect(block).toContain("Макеты и отчёты в репозиторий не коммить — публикуй артефактом");
     expect(block).toContain("file://");
@@ -250,6 +253,9 @@ describe("CONTEXT.md", () => {
     expect(lines).toHaveLength(1);
     const line = lines[0]!;
     expect(line).toContain("in your tool list");
+    // MCP-165: отложенный тул считается, просьба открыть макет — тоже ссылка.
+    expect(line).toContain("deferred");
+    expect(line).toContain("asked to open");
     expect(line).toContain("never commit it");
     expect(line).toContain("file://");
     expect(line).not.toMatch(/[А-Яа-яЁё]/);

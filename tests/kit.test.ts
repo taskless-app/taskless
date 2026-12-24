@@ -227,6 +227,7 @@ describe("skills набора", () => {
     expect(block).toContain("preview: { uploadId }");
     expect(block).toContain("`get_artifact`");
     expect(block).toContain("`note`");
+    expect(block).toContain("разделе `artifacts` гайда");
     expect(block).not.toContain("packages/");
   });
 });

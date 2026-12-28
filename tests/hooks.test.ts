@@ -854,13 +854,15 @@ describe("swarm-repo.sh", () => {
 });
 
 describe("swarm-watch.sh (Stop-хук надзора роя)", () => {
+  const freshHome = () => mkdtempSync(path.join(tmpdir(), "kit-swarm-home-"));
   const runStop = (input: Record<string, unknown>, env: Record<string, string> = {}) => {
     const res = spawnSync("sh", [hook("swarm-watch.sh")], {
       input: JSON.stringify(input),
       encoding: "utf8",
       // Сьют, запущенный из Claude Code или дрона, не должен менять ветку хука:
       // CLAUDECODE и признаки дрона задаёт сам тест.
-      env: { ...process.env, CLAUDECODE: "", TASKLESS_SWARM_DRONE: "", SWARM_TASK_SLUG: "", ...env },
+      // HOME свой: счёт напоминаний ложится в ~/.config/taskless/swarm-watch.
+      env: { ...process.env, CLAUDECODE: "", TASKLESS_SWARM_DRONE: "", SWARM_TASK_SLUG: "", HOME: freshHome(), ...env },
     });
     return { status: res.status ?? 0, stdout: res.stdout.trim() };
   };
@@ -881,28 +883,151 @@ describe("swarm-watch.sh (Stop-хук надзора роя)", () => {
     expect(r.stdout).toBe("");
   });
 
-  it("молчит при stop_hook_active — повторный вызов не зацикливается", () => {
-    const r = runStop({ stop_hook_active: true, transcript_path: transcript([WAIT]) });
+  it("Claude Code молчит при stop_hook_active — повторный вызов не зацикливается", () => {
+    const r = runStop(
+      { cwd: "/work", stop_hook_active: true, transcript_path: transcript([WAIT]) },
+      claude(swarmHome(["acme/swarm"])),
+    );
     expect(r.status).toBe(0);
     expect(r.stdout).toBe("");
   });
 
-  it("ход поднадзорен: wait_event в окне 250 — не блокирует", () => {
-    const lines = Array.from({ length: 300 }, (_, i) => (i < 299 ? OTHER : WAIT));
-    const r = runStop({ transcript_path: transcript(lines) });
-    expect(r.status).toBe(0);
-    expect(r.stdout).toBe("");
+  // TASWM-742: у клиента без Monitor надзор держится, пока он нужен.
+  describe("клиент без Monitor", () => {
+    // Формат rollout Codex 0.155.1, history_mode=paginated: вызов MCP записан дважды —
+    // function_call от модели и завершённый McpToolCall.
+    const ROLLOUT = readFileSync(path.join(kitDir, "tests", "fixtures", "codex-rollout.jsonl"), "utf8").trimEnd().split("\n");
+    const RAW_WAIT = ROLLOUT.find((l) => l.includes('"type":"function_call"') && l.includes("swarm_wait_event"))!;
+    const ITEM_WAIT = ROLLOUT.find((l) => l.includes('"type":"McpToolCall"') && l.includes("swarm_wait_event"))!;
+    const RAW_LIST = RAW_WAIT.replace("swarm_wait_event", "swarm_list_runs");
+
+    /** Одна сессия Codex: общий HOME и растущий транскрипт. stop() отдаёт reason или "". */
+    const session = (lines: string[]) => {
+      const home = freshHome();
+      const file = path.join(mkdtempSync(path.join(tmpdir(), "kit-codex-")), "rollout-2026-12-29T10-00-00-s.jsonl");
+      const tape = [...lines];
+      const stop = (opts: { active?: boolean; message?: string | null; env?: Record<string, string> } = {}) => {
+        writeFileSync(file, `${tape.join("\n")}\n`);
+        const r = runStop(
+          {
+            cwd: "/work",
+            transcript_path: file,
+            stop_hook_active: opts.active ?? true,
+            ...(opts.message === null ? {} : { last_assistant_message: opts.message ?? "Готово." }),
+          },
+          { HOME: home, ...opts.env },
+        );
+        expect(r.status).toBe(0);
+        if (!r.stdout) return "";
+        const body = JSON.parse(r.stdout) as { decision: string; reason: string };
+        expect(body.decision).toBe("block");
+        return body.reason;
+      };
+      return { home, add: (line: string) => tape.push(line), stop };
+    };
+
+    it("напоминает и при stop_hook_active, но не больше трёх раз подряд", () => {
+      const s = session(ROLLOUT);
+      const first = s.stop({ active: false });
+      expect(first).toContain("reminder 1 of 3");
+      expect(first).toContain("swarm_wait_event");
+      expect(first).toContain("swarm supervision stopped");
+      expect(first).toContain("надзор за роем остановлен");
+      expect(s.stop()).toContain("reminder 2 of 3");
+      expect(s.stop()).toContain("reminder 3 of 3");
+      expect(s.stop()).toBe("");
+      // Следующий ход про другое: старые вызовы больше не держат.
+      expect(s.stop({ active: false })).toBe("");
+    });
+
+    it.each([["function_call", RAW_WAIT], ["McpToolCall (code mode)", ITEM_WAIT]])(
+      "новый swarm_wait_event в записи %s сбрасывает счёт",
+      (_name, line) => {
+        const s = session(ROLLOUT);
+        s.stop({ active: false });
+        expect(s.stop()).toContain("reminder 2 of 3");
+        s.add(line);
+        expect(s.stop()).toContain("reminder 1 of 3");
+      },
+    );
+
+    it("другой тул роя счёт не сбрасывает", () => {
+      const s = session(ROLLOUT);
+      s.stop({ active: false });
+      s.add(RAW_LIST);
+      expect(s.stop()).toContain("reminder 2 of 3");
+    });
+
+    it.each(["Очередь пуста. Надзор за роем остановлен.", "You asked me to stop: swarm supervision stopped."])(
+      "фраза выхода отпускает ход и следующие: %s",
+      (message) => {
+        const s = session(ROLLOUT);
+        expect(s.stop({ active: false })).not.toBe("");
+        expect(s.stop({ message })).toBe("");
+        expect(s.stop({ active: false })).toBe("");
+        s.add(RAW_WAIT);
+        expect(s.stop({ active: false })).toContain("reminder 1 of 3");
+      },
+    );
+
+    it("отрицание фразой выхода не считается", () => {
+      expect(session(ROLLOUT).stop({ message: "Надзор за роем не остановлен." })).not.toBe("");
+    });
+
+    it("сессия, которая только посмотрела список прогонов, слышит одно напоминание", () => {
+      const s = session([RAW_LIST]);
+      expect(s.stop({ active: false })).toContain("reminder 1 of 1");
+      expect(s.stop()).toBe("");
+      expect(s.stop({ active: false })).toBe("");
+    });
+
+    it("клиент без last_assistant_message слышит одно напоминание на ожидание", () => {
+      const s = session(ROLLOUT);
+      expect(s.stop({ message: null })).toContain("reminder 1 of 1");
+      expect(s.stop({ message: null })).toBe("");
+    });
+
+    it("описание тула из tool_search_output — не вызов", () => {
+      const found = JSON.stringify({
+        type: "response_item",
+        payload: { type: "tool_search_output", tools: [{ type: "function", name: "swarm_wait_event" }] },
+      });
+      expect(session([found]).stop({ active: false })).toBe("");
+    });
+
+    it("давний swarm_wait_event надзор не заменяет", () => {
+      const s = session([WAIT, ...Array.from({ length: 3000 }, () => '{"type":"event_msg"}')]);
+      expect(s.stop({ active: false })).toContain("reminder 1 of 3");
+    });
+
+    it.each([["TASKLESS_SWARM_DRONE", "1"], ["SWARM_TASK_SLUG", "TASWM-1"], ["TASKLESS_PLUGIN_HOOKS", "off"]])(
+      "%s — тишина",
+      (name, value) => {
+        expect(session(ROLLOUT).stop({ active: false, env: { [name]: value } })).toBe("");
+      },
+    );
+
+    it("Codex из терминала Claude Code ленту Monitor не требует", () => {
+      expect(session(ROLLOUT).stop({ active: false, env: { CLAUDECODE: "1" } })).toContain("reminder 1 of 3");
+    });
+
+    it("счёт негде хранить — одно напоминание за ход, без цикла", () => {
+      // HOME указывает на файл: каталог под ним не создать даже от root.
+      const env = { HOME: transcript(["x"]) };
+      const s = session(ROLLOUT);
+      expect(s.stop({ active: false, env })).not.toBe("");
+      expect(s.stop({ active: true, env })).toBe("");
+    });
   });
 
-  it("блокирует: swarm-туры были, wait_event в хвосте нет", () => {
-    // 300 строк чужих swarm-туров + окно 250 без wait_event → блок с reason.
+  it("блокирует: swarm-туры были, wait_event не было", () => {
     const lines = Array.from({ length: 300 }, () => OTHER);
     const r = runStop({ transcript_path: transcript(lines) });
     expect(r.stdout).toContain("decision");
     expect(r.stdout).toContain("swarm_wait_event");
   });
 
-  it("не блокирует чужую сессию: swarm-туров в окне 2000 нет", () => {
+  it("не блокирует чужую сессию: вызовов тулов роя нет", () => {
     const lines = Array.from({ length: 300 }, () => '"type":"text","text":"упоминание swarm_wait_event в тексте"');
     const r = runStop({ transcript_path: transcript(lines) });
     expect(r.status).toBe(0);
@@ -1234,7 +1359,7 @@ describe("swarm-watch.sh (Stop-хук надзора роя)", () => {
     expect(r.stdout).toBe("");
   });
 
-  it("клиент без Monitor в репозитории роя — прежний текст про swarm_wait_event", () => {
+  it("клиент без Monitor в репозитории роя — текст про swarm_wait_event, а не про ленту", () => {
     const home = swarmHome(["acme/swarm"]);
     const lines = Array.from({ length: 300 }, () => OTHER);
     const r = runStop(

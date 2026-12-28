@@ -1,17 +1,24 @@
 #!/bin/sh
-# Stop-хук роя (TASWM-592, TASWM-677).
+# Stop-хук роя (TASWM-592, TASWM-677, TASWM-742).
 #
 # Claude Code (в окружении хука CLAUDECODE=1, это не ZCode) в репозитории роя
 # сторожит ленту, а не swarm_wait_event: Monitor на адресе orchestrator-feed
 # взведён и не истёк — молчим. Нет или истёк — одна строка. Дрон роя
 # (TASKLESS_SWARM_DRONE / SWARM_TASK_SLUG) оркестратором не является.
-# Клиент без Monitor (Codex и другие) — прежняя проверка swarm_wait_event.
+# Клиента без Monitor (Codex, ZCode) между ходами не будит никто: пока сессия ведёт
+# рой, хук возвращает её в swarm_wait_event, но не больше трёх раз подряд.
 #
 # Выход: строгий JSON (ZCode сырой stdout молча выбрасывает — см. session-start.sh).
 # Fail-open: нет jq/файла/списка репозиториев — молчим, работа агента важнее напоминания.
 
 # TAS-1117: TASKLESS_PLUGIN_HOOKS=off — все хуки плагина молчат, скиллы и MCP остаются.
 [ "${TASKLESS_PLUGIN_HOOKS:-}" = "off" ] && exit 0
+
+# Дрон сидит в репозитории роя, но надзор ведёт оркестратор, не он. Проверка общая:
+# дрон на Codex идёт веткой без Monitor и тоже не должен ждать событий роя.
+if [ -n "${TASKLESS_SWARM_DRONE:-}" ] || [ -n "${SWARM_TASK_SLUG:-}" ]; then
+  exit 0
+fi
 
 # Нет соседнего swarm-repo.sh — молчим: без него dash выходит с кодом 2, а для
 # Stop это блокировка ещё до проверки stop_hook_active (цикл).
@@ -21,8 +28,7 @@ repo_lib="$(dirname "$0")/swarm-repo.sh"
 
 input=$(cat)
 
-# Повторный вызов после нашего же block — не зацикливаемся.
-[ "$(printf '%s' "$input" | jq -r '.stop_hook_active // false' 2>/dev/null)" = "true" ] && exit 0
+stop_active=$(printf '%s' "$input" | jq -r '.stop_hook_active // false' 2>/dev/null)
 
 t=$(printf '%s' "$input" | jq -r '.transcript_path // empty' 2>/dev/null)
 # ZCode может не передавать transcript_path: его собственный след сессии — файл обмена
@@ -40,10 +46,11 @@ json_str() {
 }
 
 # Claude Code ставит CLAUDECODE=1 в хук. ZCode ходит через ~/.zcode и Monitor не имеет.
+# Codex, запущенный из терминала Claude Code, наследует CLAUDECODE: узнаём его по rollout-*.jsonl.
 client_has_monitor() {
   [ "${CLAUDECODE:-}" = "1" ] || return 1
   case $t in
-    */.zcode/*) return 1 ;;
+    */.zcode/*|*/rollout-*.jsonl) return 1 ;;
   esac
   return 0
 }
@@ -154,8 +161,8 @@ tape_monitor_live() {
 }
 
 if client_has_monitor; then
-  # Дрон сидит в репозитории роя, но ленту взводит оркестратор, не он.
-  [ -n "${TASKLESS_SWARM_DRONE:-}" ] || [ -n "${SWARM_TASK_SLUG:-}" ] && exit 0
+  # Повторный вызов после нашего же block — не зацикливаемся.
+  [ "$stop_active" = "true" ] && exit 0
   cwd=$(printf '%s' "$input" | jq -r '.cwd // empty' 2>/dev/null)
   origin_in_swarm "$cwd" || exit 0
   tape_monitor_live && exit 0
@@ -164,18 +171,90 @@ if client_has_monitor; then
   exit 0
 fi
 
-# Клиент без Monitor. Ищем ВЫЗОВ тула, а не упоминание в тексте (runbook §4:
-# оркестратор пишет про swarm_wait_event постоянно, голый grep по имени давал
-# бы ложные срабатывания). Сигнатура "name":"<сервер>swarm_wait_event" живёт
-# только в блоках tool_use. Формат-агностично, без jq-схем.
+# ── Клиент без Monitor (TASWM-742) ──────────────────────────────────────────
+command -v jq >/dev/null 2>&1 || exit 0
 
-# 1) Этот ход уже звал swarm_wait_event? Окно грубое (250 строк) — точная граница хода
-#    дважды давала ложную тревогу (runbook §4): транскрипт растёт под хуком.
-tail -n 250 "$t" 2>/dev/null | grep -q '"name":"[^"]*swarm_wait_event"' && exit 0
+# Номера строк последних вызовов: любой тул роя, тул надзора, swarm_wait_event. 0 — не было.
+# Ищем ВЫЗОВ, а не упоминание: оркестратор пишет про swarm_wait_event постоянно, а в
+# тексте кавычки экранированы и под шаблон не подходят. Формы записи:
+#   Claude/ZCode, function_call Codex — "name":"<сервер>swarm_wait_event";
+#   завершённый вызов Codex (McpToolCall, mcp_tool_call_end) — "server":"…","tool":"swarm_wait_event".
+#   В code mode имя вызова спрятано в тексте скрипта exec, и остаётся только вторая форма.
+# tool_search_output Codex несёт описания тулов с теми же "name", это не вызовы.
+last_calls() {
+  LC_ALL=C grep -anE '"(name|tool)":"[^"]*swarm_(wait_event|attention|list_runs|run_upsert|host_command|answer)"' "$t" 2>/dev/null |
+    tr -d '\000' | LC_ALL=C awk '
+      index($0, "\"type\":\"tool_search_output\"") { next }
+      {
+        head = "\"name\":\"[^\"]*swarm_"
+        if (index($0, "\"type\":\"McpToolCall\"") || index($0, "\"type\":\"mcp_tool_call_end\""))
+          head = "\"server\":\"[^\"]*\",\"tool\":\"swarm_"
+        n = substr($0, 1, index($0, ":") - 1) + 0
+        if ($0 ~ (head "(wait_event|attention|list_runs|run_upsert|host_command|answer)\"")) any = n
+        if ($0 ~ (head "(wait_event|run_upsert|host_command|answer)\"")) led = n
+        if ($0 ~ (head "wait_event\"")) wait = n
+      }
+      END { print any + 0, led + 0, wait + 0 }
+    '
+}
 
-# 2) Сессия вообще про рой? Широкое окно (2000 строк) ищет ЛЮБОЙ swarm-тур:
-#    нет их — человек просто работает с трекером, напоминать не о чем.
-tail -n 2000 "$t" 2>/dev/null | grep -qE '"name":"[^"]*swarm_(wait_event|attention|list_runs|run_upsert|host_command)"' || exit 0
+# Состояние сессии — одна строка «base count seen» в домашнем каталоге, не в репозитории:
+#   base  — вызовы до этой строки транскрипта уже отпущены, о них не напоминаем;
+#   count — сколько раз подряд напомнили;
+#   seen  — последний swarm_wait_event на момент напоминания.
+state_dir="${HOME:-/nonexistent}/.config/taskless/swarm-watch"
+state_file="$state_dir/$(printf '%s' "$t" | cksum | tr ' ' '-')"
+
+save_state() {
+  if [ ! -f "$state_file" ]; then
+    mkdir -p "$state_dir" 2>/dev/null || return 1
+    # Следы сессий старше недели никому не нужны.
+    find "$state_dir" -type f -mtime +7 -exec rm -f {} + 2>/dev/null
+  fi
+  (printf '%s %s %s\n' "$1" "$2" "$3" > "$state_file") 2>/dev/null
+}
+
+base=0 count=0 seen=0
+if [ -r "$state_file" ]; then
+  read -r base count seen < "$state_file" || :
+  case "$base$count$seen" in
+    ''|*[!0-9]*) base=0 count=0 seen=0 ;;
+  esac
+  base=${base:-0} count=${count:-0} seen=${seen:-0}
+fi
+
+set -- $(last_calls)
+any=${1:-0} led=${2:-0} wait=${3:-0}
+
+# Сессия роя не касалась, либо её уже отпустили и новых вызовов с тех пор не было.
+[ "$any" -gt "$base" ] || exit 0
+
+# Честный выход — точная фраза в последнем ответе: её видит и человек. Клиент, который
+# last_assistant_message не передаёт (blind), сказать её не может — ему одно напоминание.
+exit_word=$(printf '%s' "$input" | jq -r '
+  if has("last_assistant_message") | not then "blind"
+  elif (.last_assistant_message // "" | tostring | test("swarm supervision stopped|надзор за роем остановлен"; "i")) then "released"
+  else "open" end' 2>/dev/null)
+if [ "$exit_word" = "released" ]; then
+  save_state "$any" 0 0
+  exit 0
+fi
+
+# Кто ждал событий, снаряжал прогоны или отвечал дронам — ведёт рой. Кто только
+# посмотрел список, слышит напоминание один раз.
+limit=1
+[ "$led" -gt "$base" ] && [ "$exit_word" = "open" ] && limit=3
+
+# Новый swarm_wait_event после напоминания — надзор идёт, счёт заново.
+[ "$wait" -gt "$seen" ] && count=0
+
+if [ "$count" -ge "$limit" ]; then
+  save_state "$any" 0 0
+  exit 0
+fi
+count=$((count + 1))
+# Счёт не записался — держим сессию по-старому: одно напоминание за ход.
+save_state "$base" "$count" "$wait" || [ "$stop_active" != "true" ] || exit 0
 
 printf '{"decision":"block","reason":%s}\n' \
-  "$(json_str "This session works with the swarm, but this turn had no swarm_wait_event — supervision stops until the human's next message. Continue the loop: swarm_wait_event with the cursor, handle events (drone questions — swarm_answer, failed drones — log and wake), then wait again. If there is truly nothing to watch, say so explicitly in your reply instead of silently ending the turn.")"
+  "$(json_str "Swarm supervision, reminder $count of $limit: nothing wakes you between turns, so if this turn ends the drones wait for the human. While runs are live, do not end it: swarm_wait_event with the last cursor, handle events (drone questions — swarm_answer, failed drones — log and wake), then wait again. Way out: the queue is empty (check swarm_attention), the human asked you to stop, or you only looked at the swarm. Then tell the human why and include this exact phrase in your reply: swarm supervision stopped (in Russian: надзор за роем остановлен).")"

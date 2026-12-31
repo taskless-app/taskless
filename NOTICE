@@ -27,3 +27,7 @@ The skill taskless-writing is adapted from po-chelovecheski
 (https://github.com/ilyasmurov/po-chelovecheski), Copyright (c) 2026 Ilya Smurov,
 licensed under the MIT License; po-chelovecheski is based on "humanizer" by
 Siqi Chen (https://github.com/blader/humanizer), licensed under the MIT License.
+
+The icons in skills/taskless-slides/icons.json come from Tacet
+(https://www.npmjs.com/package/tacet-core), Copyright (c) 2026 Ilya Smurov,
+licensed under the MIT License.

@@ -22,7 +22,7 @@ import { dirname, join } from "node:path";
 
 // Версия зашита: файла плагина рядом может не быть. Тест сверяет её с
 // .claude-plugin/plugin.json.
-const VERSION = "0.5.0";
+const VERSION = "0.5.1";
 const DEFAULT_API = "https://taskless.ru/api";
 const USAGE = "использование: tl tools | tl schema <тул> | tl call <тул> <json|-> [--text] | tl login [--url <база>] [--force] | tl --help";
 // Справка короче 30 строк: агент читает её в контекст.

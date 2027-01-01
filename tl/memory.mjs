@@ -143,10 +143,12 @@ async function hookPrompt(input) {
   if (isExcluded(cwd, settings.exclude)) return;
   const before = prompt.length < SHORT_PROMPT && input.transcript_path ? lastAnswer(input.transcript_path) : "";
   const project = projectOf(cwd);
+  // Разговор Less сервер знает под его собственным именем, а не под номером сессии агента.
+  const sessionId = process.env.TASKLESS_LESS_TALK || (input.session_id ? String(input.session_id) : "");
   const res = await post("recall", {
     query: [prompt.slice(0, 4_000), before].filter(Boolean).join("\n"),
     ...(project ? { project } : {}),
-    ...(input.session_id ? { sessionId: String(input.session_id) } : {}),
+    ...(sessionId ? { sessionId } : {}),
     maxChars: MAX_CHARS,
   }, RECALL_TIMEOUT_MS);
   const text = res.ok ? await res.text() : "";

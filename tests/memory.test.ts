@@ -99,6 +99,14 @@ describe("память на каждое сообщение", () => {
     expect(server.hits).toHaveLength(0);
   });
 
+  it("разговор Less называет себя по-своему: память не пересказывает его самому себе", async () => {
+    const server = await memoryServer(ANSWER);
+    const home = makeHome(server.url);
+    await tl(home, "on");
+    await ask(home, { prompt: "что решили про релиз", session_id: "s1", cwd: home }, { TASKLESS_LESS_TALK: "less:t1" });
+    expect(server.hits[0]?.body.sessionId).toBe("less:t1");
+  });
+
   it("включена — ответ сервера доходит до агента без искажений", async () => {
     const server = await memoryServer(ANSWER);
     const home = makeHome(server.url);

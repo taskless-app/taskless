@@ -190,14 +190,14 @@ describe("tl call", () => {
     expect(match?.[1]).toBe(pluginVersion());
   });
 
-  it("версия плагина 0.5.0 в манифестах и VERSION", () => {
+  it("версия плагина 0.5.1 в манифестах и VERSION", () => {
     const versionOf = (rel: string) =>
       (JSON.parse(readFileSync(path.join(root, rel), "utf8")) as { version: string }).version;
-    expect(pluginVersion()).toBe("0.5.0");
-    expect(versionOf("plugin.json")).toBe("0.5.0");
-    expect(versionOf("package.json")).toBe("0.5.0");
+    expect(pluginVersion()).toBe("0.5.1");
+    expect(versionOf("plugin.json")).toBe("0.5.1");
+    expect(versionOf("package.json")).toBe("0.5.1");
     const src = readFileSync(tlPath, "utf8");
-    expect(src).toMatch(/^const VERSION = "0\.5\.0";$/m);
+    expect(src).toMatch(/^const VERSION = "0\.5\.1";$/m);
   });
 
   it("bin/tl.cmd зовёт tl.mjs плагина", () => {

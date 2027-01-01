@@ -22,7 +22,7 @@ import { dirname, join } from "node:path";
 
 // Версия зашита: файла плагина рядом может не быть. Тест сверяет её с
 // .claude-plugin/plugin.json.
-const VERSION = "0.4.0";
+const VERSION = "0.5.0";
 const DEFAULT_API = "https://taskless.ru/api";
 const USAGE = "использование: tl tools | tl schema <тул> | tl call <тул> <json|-> [--text] | tl login [--url <база>] [--force] | tl --help";
 // Справка короче 30 строк: агент читает её в контекст.
@@ -32,6 +32,7 @@ const HELP = `tl — Taskless из скрипта, рядом с jq, gh и git
   tl schema <тул>                  аргументы одного тула
   tl call <тул> <json|-> [--text]  вызов; без --text — JSON без ключа display
   tl login [--url <база>] [--force]  ключ устройства, если его ещё нет
+  tl memory on|off|status|now      личная память на этом компьютере
 
 цикл по слагам:
   tl call list_tasks '{"workspaceId":"w"}' | jq -r '.tasks[].slug' | while read -r slug; do
@@ -770,6 +771,12 @@ function parseCommandLine(argv) {
 
 async function main() {
   const argv = process.argv.slice(2);
+  // Память живёт в соседнем файле: она нужна только с плагином, где есть хуки.
+  if (argv[0] === "memory") {
+    const file = new URL("./memory.mjs", import.meta.url);
+    if (!existsSync(file)) fail(2, "tl: память работает с плагином Taskless, поставьте его");
+    process.exit(await (await import(file.href)).main(argv.slice(1)));
+  }
   if (argv.length === 0 || argv.includes("--help")) finish(0, HELP, "");
   const { flags, positional, url } = parseCommandLine(argv);
   const name = positional[0];

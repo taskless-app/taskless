@@ -107,6 +107,19 @@ describe("память на каждое сообщение", () => {
     expect(server.hits[0]?.body.sessionId).toBe("less:t1");
   });
 
+  it("новый Less сам приносит память: с TASKLESS_LESS_RECALL хук молчит, без неё работает как раньше", async () => {
+    const server = await memoryServer(ANSWER);
+    const home = makeHome(server.url);
+    await tl(home, "on");
+    const quiet = await ask(home, { prompt: "что решили про релиз", session_id: "s1" }, { TASKLESS_LESS_RECALL: "1" });
+    expect(quiet).toMatchObject({ status: 0, stdout: "", stderr: "" });
+    expect(server.hits).toHaveLength(0);
+    const old = await ask(home, { prompt: "что решили про релиз", session_id: "s1" }, { TASKLESS_LESS_TALK: "less:t1" });
+    expect(old.status).toBe(0);
+    expect(JSON.parse(old.stdout)).toMatchObject({ hookSpecificOutput: { additionalContext: ANSWER } });
+    expect(server.hits).toHaveLength(1);
+  });
+
   it("включена — ответ сервера доходит до агента без искажений", async () => {
     const server = await memoryServer(ANSWER);
     const home = makeHome(server.url);
